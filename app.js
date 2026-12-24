@@ -9,7 +9,7 @@
     door: ic('<path d="M4 20V5M4 5a15 15 0 0115 15M2 20h20"/>'), window: ic('<path d="M3 8h18v8H3zM3 12h18"/>'), gap: ic('<path d="M3 8h5v8H3M21 8h-5v8h5"/>'), tilt: ic('<path d="M5 21L14 3M10 21L19 3M3 21h18"/>'), stair: ic('<path d="M3 20h5v-5h5v-5h5V5h3"/>'), roof: ic('<path d="M2 13L12 4l10 9M6 10v10h12V10"/>'), turn: ic('<path d="M19 12a7 7 0 11-2-5M18 3v4h-4"/>'), erase: ic('<path d="M5 14L14 5l6 6-8 8H8z"/><path d="M10 9l6 6"/>') };
   const COL = { ink: '#10231f', mute: '#5a6b66', go: '#0a7a5c', warn: '#9a4a00', bad: '#b3192b', win: '#0b5cad', roof: '#a8431b' };
 
-  let P = null, T, A, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], stroke = null, focus = null, walk = false, draft = null;
+  let P = null, T, A, W = null, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], stroke = null, focus = null, walk = false, draft = null;
   const cv = $('#cv'), g = cv.getContext('2d');
 
   /* ---------- Armazenamento ---------- */
@@ -27,7 +27,7 @@
     undo.push(JSON.stringify(P)); if (undo.length > 80) undo.shift(); redo = [];
     P = N; C.syncLabels(P); P.updated = Date.now(); db.put(P); refresh();
   }
-  function refresh() { T = C.topology(P); A = C.analyze(P, T); paintStatus(); draw();
+  function refresh() { T = C.topology(P); A = C.analyze(P, T); W = C.view(P); paintStatus(); draw();
     $('#bTitle').textContent = P.name; $('#bUndo').disabled = !undo.length; $('#bRedo').disabled = !redo.length; }
   function step(from, to) { if (!from.length) return; to.push(JSON.stringify(P)); P = JSON.parse(from.pop()); db.put(P); refresh(); }
 
@@ -54,20 +54,22 @@
   const sx = x => x * V.k + V.x, sy = y => y * V.k + V.y, wx = x => (x - V.x) / V.k, wy = y => (y - V.y) / V.k;
   let CW = 1, CH = 1;
   function size() { const r = $('#stage').getBoundingClientRect(), d = window.devicePixelRatio || 1; CW = r.width; CH = r.height; cv.width = CW * d; cv.height = CH * d; g.setTransform(d, 0, 0, d, 0, 0); }
-  function bounds() { const l = Object.values(P.lines), x = l.filter(e => e.axis === 'x').map(e => e.pos), y = l.filter(e => e.axis === 'y').map(e => e.pos); return x.length && y.length ? [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)] : null; }
+  function bounds() { if (W) { const q = W.segs.flatMap(s => [s.p, s.q]), x = q.map(p => p[0]), y = q.map(p => p[1]); return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]; } const l = Object.values(P.lines), x = l.filter(e => e.axis === 'x').map(e => e.pos), y = l.filter(e => e.axis === 'y').map(e => e.pos); return x.length && y.length ? [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)] : null; }
   function fit() { const b = bounds(); if (!b) { V = { k: CW / 11, x: CW / 22, y: CW / 22 + 30 }; return; }
     const m = 56, k = Math.min((CW - 2 * m) / Math.max(1, b[2] - b[0]), (CH - 2 * m) / Math.max(1, b[3] - b[1]), 160);
     V = { k, x: CW / 2 - ((b[0] + b[2]) / 2) * k, y: CH / 2 - ((b[1] + b[3]) / 2) * k }; }
-  const runPt = r => { const l = P.lines[r.line], c = l.pos + (r.side * l.t) / 2, m = (P.lines[r.p].pos + P.lines[r.q].pos) / 2; return r.axis === 'x' ? [m, c] : [c, m]; };
+  /* Pontas do lado medido, na face da parede, e a normal para dentro do espaço. */
+  const runEnds = r => { if (W) return W.runEnds(r); const l = P.lines[r.line], c = l.pos + (r.side * l.t) / 2, a = P.lines[r.p].pos - r.sp * P.lines[r.p].t / 2, b = P.lines[r.q].pos + r.sq * P.lines[r.q].t / 2; return r.axis === 'x' ? [[a, c], [b, c]] : [[c, a], [c, b]]; };
+  const runPt = r => { if (W) { const [a, b] = W.runEnds(r); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; } const l = P.lines[r.line], c = l.pos + (r.side * l.t) / 2, m = (P.lines[r.p].pos + P.lines[r.q].pos) / 2; return r.axis === 'x' ? [m, c] : [c, m]; };
   function chip(s, x, y, rot, st, key) {
-    g.save(); g.translate(x, y); if (rot) g.rotate(-Math.PI / 2);
+    g.save(); g.translate(x, y); if (rot) g.rotate(rot);
     g.font = `${st === 'derived' ? 500 : 650} 13px system-ui,sans-serif`; const w = g.measureText(s).width + 12;
     const bad = A.bad.has(key), f = focus === key;
     if (st !== 'derived' || f) { g.fillStyle = f ? COL.ink : bad ? '#fde4e6' : st === 'missing' ? '#ffedd6' : '#fff'; g.strokeStyle = f ? COL.ink : bad ? COL.bad : st === 'missing' ? COL.warn : COL.go;
       g.lineWidth = 1.4; g.beginPath(); g.roundRect(-w / 2, -10, w, 20, 5); g.fill(); g.stroke(); }
     else { g.fillStyle = 'rgba(255,255,255,.85)'; g.fillRect(-w / 2, -8, w, 16); }
     g.fillStyle = f ? '#fff' : bad ? COL.bad : st === 'missing' ? COL.warn : st === 'derived' ? COL.mute : COL.ink; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(s, 0, 0.5); g.restore();
-    hits.push({ t: 'run', key, x, y, w: Math.max(40, rot ? 20 : w), h: Math.max(36, rot ? w : 20) });
+    hits.push({ t: 'run', key, x, y, w: Math.max(40, Math.abs(rot) > 0.8 ? 20 : w), h: Math.max(36, Math.abs(rot) > 0.8 ? w : 20) });
   }
   function draw() {
     if (!P) return; hits = []; g.clearRect(0, 0, CW, CH);
@@ -76,7 +78,7 @@
     if (P.walls.length && (tool === 'roof' || (draft && draft.roof))) drawRoofs();
     else if (P.walls.length) {
       g.fillStyle = COL.ink; g.beginPath(); C.solids(P).forEach(l => { l.forEach((p, i) => (i ? g.lineTo(sx(p[0]), sy(p[1])) : g.moveTo(sx(p[0]), sy(p[1])))); g.closePath(); }); g.fill('evenodd');
-      g.strokeStyle = '#ffa64d'; g.lineWidth = 3; g.setLineDash([9, 6]); (P.tilts || []).forEach(t => { const l = P.lines[t.line], v = l.axis === 'x', a = P.lines[t.a].pos, b = P.lines[t.b].pos; g.beginPath(); g.moveTo(sx(v ? l.pos : a), sy(v ? a : l.pos)); g.lineTo(sx(v ? l.pos : b), sy(v ? b : l.pos)); g.stroke(); }); g.setLineDash([]);
+      g.strokeStyle = '#ffa64d'; g.lineWidth = 3; g.setLineDash([9, 6]); if (W) { g.beginPath(); W.segs.filter(s => s.free).forEach(s => { g.moveTo(sx(s.p[0]), sy(s.p[1])); g.lineTo(sx(s.q[0]), sy(s.q[1])); }); g.stroke(); } A.tiltOff.forEach(t => { const l = P.lines[t.line], v = l.axis === 'x', a = P.lines[t.a].pos, b = P.lines[t.b].pos; g.beginPath(); g.moveTo(sx(v ? l.pos : a), sy(v ? a : l.pos)); g.lineTo(sx(v ? l.pos : b), sy(v ? b : l.pos)); g.stroke(); }); g.setLineDash([]);
       const ST = (P.stairs || []).slice(); if (draft && draft.stair) { const i = ST.findIndex(s => s.id === draft.stair.id); if (i < 0) ST.push(draft.stair); else ST[i] = draft.stair; }
       ST.forEach((s, i) => drawStair(s, i, draft && draft.stair === s));
       const names = C.opNames(P);
@@ -85,10 +87,11 @@
         g.strokeStyle = col; g.lineWidth = 2;
         if (o.kind === 'door') { const G = C.doorGeom(P, o), q = (a, b) => [sx(G.h[0] + G.u[0] * a + G.n[0] * b), sy(G.h[1] + G.u[1] * a + G.n[1] * b)];
           g.beginPath(); g.moveTo(...q(0, 0)); g.lineTo(...q(0, o.w)); for (let i = 1; i <= 16; i++) { const t = (i / 16) * Math.PI / 2; g.lineTo(...q(o.w * Math.sin(t), o.w * Math.cos(t))); } g.stroke(); }
+        else if (W) { const r = W.op(o), k = (p, s) => [sx(p[0] + r.n[0] * h * s), sy(p[1] + r.n[1] * h * s)]; g.fillStyle = '#fff'; g.setLineDash(o.kind === 'gap' ? [4, 4] : []); g.beginPath(); g.moveTo(...k(r.p, 1)); g.lineTo(...k(r.q, 1)); g.lineTo(...k(r.q, -1)); g.lineTo(...k(r.p, -1)); g.closePath(); g.stroke(); g.setLineDash([]); if (o.kind === 'window') { g.beginPath(); g.moveTo(...k(r.p, 0)); g.lineTo(...k(r.q, 0)); g.stroke(); } }
         else { g.fillStyle = '#fff'; const R = v ? [sx(l.pos - h), sy(lo), 2 * h * V.k, (hi - lo) * V.k] : [sx(lo), sy(l.pos - h), (hi - lo) * V.k, 2 * h * V.k];
           g.setLineDash(o.kind === 'gap' ? [4, 4] : []); g.strokeRect(...R); g.setLineDash([]);
           if (o.kind === 'window') { g.beginPath(); if (v) { g.moveTo(sx(l.pos), sy(lo)); g.lineTo(sx(l.pos), sy(hi)); } else { g.moveTo(sx(lo), sy(l.pos)); g.lineTo(sx(hi), sy(l.pos)); } g.stroke(); } }
-        const m = (lo + hi) / 2, X = sx(v ? l.pos : m), Y = sy(v ? m : l.pos);
+        const [X, Y] = opMid(o).map((c, i) => (i ? sy(c) : sx(c)));
         g.font = '650 12px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText(names[o.id], X, Y); g.fillStyle = col; g.fillText(names[o.id], X, Y);
         const len = Math.max(36, o.w * V.k); hits.push({ t: 'op', id: o.id, x: X, y: Y, w: v ? 36 : len, h: v ? len : 36 });
       });
@@ -102,10 +105,9 @@
       T.runs.slice().sort((a, b) => (a.key === focus) - (b.key === focus)).forEach(r => {
         const s = A.state[r.key], len = C.runLength(P, r), px = len * V.k; if (px < 44 && r.key !== focus) return; if (s === 'derived' && px < 60 && r.key !== focus) return;
         const [x, y] = runPt(r), off = r.region === T.outer ? 24 : 15, m = A.byKey[r.key];
-        const X = sx(x) + (r.axis === 'y' ? r.side * off : 0), Y = sy(y) + (r.axis === 'x' ? r.side * off : 0);
-        if (r.key === focus) { const a = P.lines[r.p].pos - r.sp * P.lines[r.p].t / 2, b = P.lines[r.q].pos + r.sq * P.lines[r.q].t / 2; g.strokeStyle = '#e0701a'; g.lineWidth = 6; g.beginPath();
-          if (r.axis === 'x') { g.moveTo(sx(a), sy(y)); g.lineTo(sx(b), sy(y)); } else { g.moveTo(sx(x), sy(a)); g.lineTo(sx(x), sy(b)); } g.stroke(); }
-        chip(m ? C.fmt(m.val) + (m.mode === 'axis' ? ' eixo' : '') : (s === 'missing' ? '± ' : '= ') + C.fmt(len), X, Y, r.axis === 'y', s, r.key);
+        const [a, b] = runEnds(r), t = r.axis === 'x' ? Math.atan2(b[1] - a[1], b[0] - a[0]) : Math.atan2(a[1] - b[1], a[0] - b[0]), X = sx(x) - Math.sin(t) * r.side * off, Y = sy(y) + Math.cos(t) * r.side * off;
+        if (r.key === focus) { g.strokeStyle = '#e0701a'; g.lineWidth = 6; g.beginPath(); g.moveTo(sx(a[0]), sy(a[1])); g.lineTo(sx(b[0]), sy(b[1])); g.stroke(); }
+        chip(m ? C.fmt(m.val) + (m.mode === 'axis' ? ' eixo' : '') : (s === 'missing' ? '± ' : '= ') + C.fmt(len), X, Y, t, s, r.key);
       });
     }
     if (stroke && tool === 'roof') { const a = stroke[0], b = stroke[stroke.length - 1]; g.strokeStyle = COL.roof; g.lineWidth = 2; g.setLineDash([8, 6]); g.strokeRect(sx(a.x), sy(a.y), (b.x - a.x) * V.k, (b.y - a.y) * V.k); g.setLineDash([]); }
@@ -132,6 +134,7 @@
       if (L.length > 1) tag('T' + (n + 1), sx(a) + 16, sy(b) + 14, COL.roof);
       if (r.id) hits.push({ t: 'roof', id: r.id, x: sx((a + c) / 2), y: sy((b + d) / 2), w: (c - a) * V.k, h: (d - b) * V.k }); });
   }
+  const opMid = o => { if (W) { const r = W.op(o); return [(r.p[0] + r.q[0]) / 2, (r.p[1] + r.q[1]) / 2]; } const l = P.lines[P.walls.find(e => e.id === o.wall).line], [lo, hi] = C.opSpan(P, o), m = (lo + hi) / 2; return l.axis === 'x' ? [l.pos, m] : [m, l.pos]; };
   const pct = i => C.fmt(i * 100, 1).replace(',0', '');
   const HINT = () => (!P.walls.length ? 'Risque o contorno da casa com o dedo, em traços retos.' : { draw: 'Risque as paredes. Dois dedos movem e ampliam.', pan: '', door: 'Toque na parede onde fica a porta.', window: 'Toque na parede onde fica a janela.', gap: 'Toque na parede onde fica o vão.', tilt: 'Toque na parede que é inclinada na obra.', stair: 'Toque dentro do cômodo, perto de onde a escada fica.', roof: (P.roofs || []).length ? 'Toque no telhado para editar ou arraste para lançar outro.' : 'Arraste sobre a planta para lançar um telhado.', erase: 'Toque no trecho que quer apagar.' }[tool]);
 
@@ -140,20 +143,21 @@
       s.innerHTML = `<div class="txt">Telhado: ${C.fmt(L.reduce((t, r) => t + r.area, 0))} m²<small>${x ? 'Os telhados se cruzam e a área conta a mais. Se só se encostam, use beiral 0 nesse lado.' : 'Área inclinada, com beirais.'}</small></div><button class="btn" id="sGo">Ver em 3D</button>`; $('#sGo').onclick = view3D; return; }
     const s = $('#status'), n = A.missing.length, m = A.opsPending.length; let c = '', t, sub = '', b = '';
     if (!P.walls.length) t = 'Croqui vazio';
-    else if (A.conflicts.length) { c = 'bad'; const k = A.conflicts[0]; t = `Não fecha: ${gap(k.gap)} de diferença`; sub = plural(A.conflicts.length, 'conferência para rever', 'conferências para rever'); b = 'Ver medidas'; }
+    else if (A.conflicts.length) { c = 'bad'; const k = A.conflicts[0]; t = k.never ? 'As medidas não formam o cômodo' : `Não fecha: ${gap(k.gap)} de diferença`; sub = plural(A.conflicts.length, 'conferência para rever', 'conferências para rever'); b = 'Ver medidas'; }
     else if (n + m) { c = 'warn'; t = n ? (n === 1 ? 'Falta 1 medida' : `Faltam ${n} medidas`) : plural(m, 'abertura sem posição', 'aberturas sem posição'); if (n && m) sub = plural(m, 'abertura sem posição', 'aberturas sem posição'); b = 'Medir próxima'; }
     else if (A.loose) { c = 'warn'; t = 'Há paredes soltas'; sub = 'Ligue-as ao restante da planta com um risco.'; }
     else if (A.stairBad.length) { c = 'warn'; t = 'Escada em cima de parede'; sub = 'Confira as medidas da escada e do cômodo.'; b = 'Ver'; }
     else if (A.skew.length) { c = 'warn'; t = A.skew.length === 1 ? 'Conferir esquadro: ' + esc(roomName(A.skew[0].r)) : `Conferir esquadro de ${A.skew.length} cômodos`; sub = 'As diagonais não batem.'; b = 'Ver'; }
     else { c = 'ok'; t = 'Medidas completas'; if (toSquare()) b = 'Medir diagonal'; sub = A.maxGap > 0.0005 ? `Maior diferença entre medidas: ${gap(A.maxGap)}` : 'Meça mais um lado para conferir.'; }
-    const tl = (P.tilts || []).length; if (tl) sub = plural(tl, 'parede marcada como inclinada', 'paredes marcadas como inclinadas') + (c === 'ok' ? '.' : sub ? '. ' + sub : '.');
+    const tl = A.tiltOff.length; if (tl) sub = plural(tl, 'parede inclinada ainda desenhada a 90°', 'paredes inclinadas ainda desenhadas a 90°') + (c === 'ok' ? '.' : sub ? '. ' + sub : '.');
     s.className = 'status ' + c; s.innerHTML = `<button class="txt" id="sList">${t}${sub ? `<small>${sub}</small>` : ''}</button>${b ? `<button class="btn" id="sGo">${b}</button>` : ''}`;
     $('#sList').onclick = listSheet; if (b) $('#sGo').onclick = () => (A.conflicts.length ? listSheet() : A.missing.length || A.opsPending.length ? next() : A.stairBad.length ? stairSheet(A.stairBad[0]) : A.skew.length ? squareSheet(A.skew[0].r) : diagSheet(toSquare().r));
   }
   const gap = v => { const c = Math.abs(v) * 100; return (c < 10 ? c.toFixed(1).replace('.', ',').replace(',0', '') : Math.round(c)) + ' cm'; };
   const roomName = r => { const i = T.rooms.findIndex(e => e.r === r); return (C.roomLabels(P, T)[r] || {}).name || 'Cômodo ' + (i + 1); };
   const toSquare = () => A.square.find(o => o.d.some(d => d && d.val == null));
-  function next() { walk = true; if (A.missing.length) return measureSheet(A.missing[0]); if (A.opsPending.length) return opSheet(A.opsPending[0].id); walk = false; closeSheet(); fit(); draw(); if (A.done) toast('Medidas completas. Agora confira o esquadro pelas diagonais.'); }
+  const ask = m => (m.diag ? diagSheet(m.r, m.slot, true) : measureSheet(m));
+  function next() { walk = true; if (A.missing.length) return ask(A.missing[0]); if (A.opsPending.length) return opSheet(A.opsPending[0].id); walk = false; closeSheet(); fit(); draw(); if (A.done) toast(toSquare() ? 'Medidas completas. Agora confira pelas diagonais.' : 'Medidas completas.'); }
 
   function tools() { const D = [['draw', 'Riscar'], ['pan', 'Mover'], ['door', 'Porta'], ['window', 'Janela'], ['gap', 'Vão'], ['stair', 'Escada'], ['roof', 'Telhado'], ['tilt', 'Inclinada'], ['erase', 'Apagar']];
     $('#tools').innerHTML = D.map(([k, n]) => `<button data-t="${k}" aria-pressed="${tool === k}">${I[k]}${n}</button>`).join('');
@@ -174,15 +178,19 @@
     if (!d || e.type === 'pointercancel') return draw(); if (!d.moved) tap(d.p); else if (s && tool === 'roof') dragRoof(s); else if (s) finish(s); draw(); };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
   cv.addEventListener('wheel', e => { e.preventDefault(); const p = at(e); zoom(Math.exp(-e.deltaY / 500), p.x, p.y); draw(); }, { passive: false });
-  function finish(s) { const r = C.addStroke(P, s, Math.max(0.12, Math.min(0.7, 20 / V.k))); if (r.ok) { const f = !P.walls.length; commit(r.P); if (f) { fit(); draw(); } } else if (r.msg) toast(r.msg); }
-  function wallNear(p) { let best = null; for (const w of P.walls) { const l = P.lines[w.line], v = l.axis === 'x', x = wx(p.x), y = wy(p.y), c = v ? y : x, d = Math.abs((v ? x : y) - l.pos);
+  const nominal = p => { if (!W) return p; const q = W.toNominal([p.x, p.y]); return { x: q[0], y: q[1] }; };
+  function finish(s) { const r = C.addStroke(P, s.map(nominal), Math.max(0.12, Math.min(0.7, 20 / V.k))); if (r.ok) { const f = !P.walls.length; commit(r.P); if (f) { fit(); draw(); } } else if (r.msg) toast(r.msg); }
+  function wallNear(p) { let best = null; const x0 = wx(p.x), y0 = wy(p.y);
+    if (W) { for (const s of W.segs) { const u = [s.q[0] - s.p[0], s.q[1] - s.p[1]], L = Math.hypot(...u), t = ((x0 - s.p[0]) * u[0] + (y0 - s.p[1]) * u[1]) / L, d = ((x0 - s.p[0]) * u[1] - (y0 - s.p[1]) * u[0]) / L; if (t < -0.1 || t > L + 0.1) continue;
+      if (Math.abs(d) < Math.max(s.t / 2, 18 / V.k) && (!best || Math.abs(d) < best.d)) { const a = P.lines[s.a].pos, b = P.lines[s.b].pos; best = { w: s.w, d: Math.abs(d), c: a + (b - a) * Math.max(0.001, Math.min(0.999, t / L)), side: (s.v ? d : -d) >= 0 ? 1 : -1 }; } } return best; }
+    for (const w of P.walls) { const l = P.lines[w.line], v = l.axis === 'x', x = wx(p.x), y = wy(p.y), c = v ? y : x, d = Math.abs((v ? x : y) - l.pos);
     const a = P.lines[w.a].pos, b = P.lines[w.b].pos; if (c < a - 0.1 || c > b + 0.1) continue; if (d < Math.max(l.t / 2, 18 / V.k) && (!best || d < best.d)) best = { w, d, c, side: (v ? x : y) >= l.pos ? 1 : -1 }; } return best; }
   function tap(p) {
     const f = t => hits.slice().reverse().find(h => h.t === t && Math.abs(p.x - h.x) <= h.w / 2 && Math.abs(p.y - h.y) <= h.h / 2), wn = wallNear(p); walk = false;
     if (tool === 'roof') { const o = f('roof'); return o && roofSheet(P.roofs.find(r => r.id === o.id)); }
     if (tool === 'stair') { const o = f('stair'); if (o) return stairSheet(P.stairs.find(s => s.id === o.id)); return stairPick(wx(p.x), wy(p.y)); }
     if (['door', 'window', 'gap'].includes(tool)) { const o = f('op'); if (o) return opSheet(o.id); if (!wn) return; const r = C.addOpening(P, wn.w.id, tool, wn.c, wn.side); if (!r.ok) return toast(r.msg); commit(r.P); return opSheet(r.id, true); }
-    if (tool === 'tilt') { if (!wn) return; const r = C.toggleTilt(P, wn.w.id, wn.c); commit(r.P); return toast(r.on ? 'Marcada como inclinada. O desenho continua a 90°. Toque de novo para desmarcar.' : 'Marca de parede inclinada removida.'); }
+    if (tool === 'tilt') { if (!wn) return; const r = C.toggleTilt(P, wn.w.id, wn.c); commit(r.P); return toast(!r.on ? 'A parede voltou a 90°.' : r.flat ? 'Marcada, mas o desenho continua a 90°: por enquanto só cômodos de quatro lados saem inclinados.' : 'Parede inclinada. Meça os lados do cômodo e a diagonal, se o app pedir, para o ângulo sair certo.'); }
     if (tool === 'erase') { const o = f('op'); if (o) { const N = C.clone(P); N.ops = N.ops.filter(q => q.id !== o.id); return commit(N); } const e = f('stair'); if (e && !wn) { commit(C.removeStair(P, e.id)); return toast('Escada apagada. Use desfazer se foi engano.'); } if (wn) { commit(C.eraseSegment(P, wn.w.id, wn.c)); toast('Trecho apagado. Use desfazer se foi engano.'); } return; }
     const o = f('op'); if (o) return opSheet(o.id); const u = f('run'); if (u) return measureSheet(T.runs.find(r => r.key === u.key));
     if (wn) return wallSheet(wn); const m = f('room'), e = f('stair'); if (e && !m) return stairSheet(P.stairs.find(s => s.id === e.id)); if (m) return roomSheet(m.r); const R = T.regionAt(wx(p.x), wy(p.y)), rm = T.rooms.find(r => r.r === R); if (rm) roomSheet(rm);
@@ -202,17 +210,17 @@
 
   /* ---------- Diagonais ---------- */
   const DIR = ['Do canto de cima, à esquerda, até o de baixo, à direita.', 'Do canto de baixo, à esquerda, até o de cima, à direita.'];
-  function diagSheet(r, slot) {
+  function diagSheet(r, slot, keep) {
     const o = A.square.find(e => e.r === r); if (!o) return closeSheet(); if (slot == null) slot = o.d.findIndex(d => d && d.val == null); const d = o.d[slot]; if (!d) return squareSheet(r);
-    let v = '', err = ''; const had = d.val != null; walk = false; focus = 'diag:' + r + ':' + slot;
+    let v = '', err = ''; const had = d.val != null, onward = keep === true && walk; walk = onward; focus = 'diag:' + r + ':' + slot;
     const s = sheet(`${esc(roomName(r))}, diagonal`, `<p class="sub">${DIR[slot]} Meça por dentro, de quina a quina.</p><div class="disp" id="mD"><span id="mV"></span><span class="r" id="mR"></span></div><p class="emsg" id="mE" hidden></p><div style="height:10px"></div>${KEYS}
       <div class="row">${had ? '<button class="btn del" id="mX">Remover</button>' : '<button class="btn sec" id="mS">Pular</button>'}<button class="btn" id="mOk">Salvar</button></div>`, true);
     const show = () => { const n = C.parseMeters(v); $('#mV').textContent = v || (had ? C.fmt(d.val) : '0,00'); $('#mV').style.color = v ? '' : '#9aa8a2';
-      $('#mR').textContent = v ? (n > 0 ? '= ' + C.fmt(n, 3).replace(/0$/, '') + ' m' : '') : had ? 'medida atual' : (d.known ? 'no esquadro: ' : 'croqui: ') + C.fmt(d.len) + ' m';
+      $('#mR').textContent = v ? (n > 0 ? '= ' + C.fmt(n, 3).replace(/0$/, '') + ' m' : '') : had ? 'medida atual' : (d.known ? (o.state === 'tilt' ? 'esperado: ' : 'no esquadro: ') : 'croqui: ') + C.fmt(d.len) + ' m';
       $('#mD').classList.toggle('err', !!err); $('#mE').hidden = !err; $('#mE').textContent = err; };
     const press = k => { err = ''; if (k === 'del') v = v.slice(0, -1); else if (k === ',') { if (!v.includes(',')) v = (v || '0') + ','; } else if (v.length < 6) v += k; show(); };
     const save = () => { const n = v ? C.parseMeters(v) : had ? d.val : NaN; if (!(n > 0)) { err = 'Digite a medida da trena.'; return show(); }
-      const q = C.setDiagonal(P, d, n); if (!q.ok) { err = q.msg; return show(); } commit(q.P); after(1 - slot); };
+      const q = C.setDiagonal(P, d, n); if (!q.ok) { err = q.msg; return show(); } commit(q.P); if (onward && A.missing.length + A.opsPending.length) next(); else { walk = false; after(1 - slot); } };
     const after = k => { const e = A.square.find(x => x.r === r); if (e && e.d[k] && e.d[k].val == null && k !== slot) diagSheet(r, k); else squareSheet(r); };
     s.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => press(b.dataset.k))); $('#mOk').onclick = save;
     if (had) $('#mX').onclick = () => { commit(C.removeDiagonal(P, d.id)); squareSheet(r); }; else $('#mS').onclick = closeSheet;
@@ -220,18 +228,20 @@
     show(); reveal((d.p[0] + d.q[0]) / 2, (d.p[1] + d.q[1]) / 2);
   }
   function squareText(o) {
+    if (o.state === 'tilt') return o.bad ? ['bad', o.bad.never ? '<b>Os lados e as diagonais não formam um cômodo possível.</b><br>Meça de novo os valores deste cômodo.' : `<b>A diagonal não confere: ${gap(o.bad.gap)} de diferença.</b><br>Meça de novo os lados e as diagonais. Se estiverem certos, falta marcar outra parede inclinada.`]
+      : o.need ? ['', 'Cômodo com parede inclinada: meça os lados e as diagonais para definir o formato.'] : o.checked ? ['ok', 'Formato conferido: os lados e as duas diagonais batem.'] : ['', 'O formato já está definido pelas medidas. Meça a diagonal que falta para conferir.'];
     const ang = o.angle != null && o.angle >= 0.05 ? ` Os cantos estão cerca de ${C.fmt(o.angle, 1)}° fora dos 90°.` : '', G = gap(o.gap);
     return { none: ['', 'Meça as duas diagonais para saber se o cômodo está no esquadro.'],
       wait: ['', o.count < 2 ? 'Meça a outra diagonal para comparar.' : 'As duas diagonais batem entre si. Meça os lados do cômodo para concluir.'],
       one: ['', 'Esta diagonal bate com os lados. Meça a outra para confirmar o esquadro.'],
       ok: ['ok', 'No esquadro: as diagonais batem entre si e com os lados.'],
       off1: ['warn', `<b>A diagonal não bate com os lados: ${G} de diferença.</b><br>Pode ser erro de medida ou cômodo fora de esquadro. Meça a outra para saber.`],
-      skew: ['bad', `<b>Fora de esquadro: ${G} de diferença entre as diagonais.</b><br>${ang} A planta continua desenhada a 90°, e o aviso vai no DXF.`],
+      skew: ['bad', `<b>Fora de esquadro: ${G} de diferença entre as diagonais.</b><br>${ang} A planta continua a 90°, com aviso no DXF. Para desenhar o ângulo real, marque a parede torta em “Inclinada”.`],
       sides: ['warn', `<b>As diagonais batem entre si, mas não com os lados: ${G}.</b><br>Meça de novo a largura e o comprimento. Se estiverem certos, há paredes opostas de tamanhos diferentes.`] }[o.state];
   }
   function squareSheet(r) {
     const o = A.square.find(e => e.r === r); if (!o) return closeSheet(); focus = null; const [c, t] = squareText(o), any = o.d.some(Boolean), nx = o.d.findIndex(d => d && d.val == null);
-    const s = sheet('Esquadro: ' + esc(roomName(r)), !any ? '<p class="sub">Não há uma diagonal livre para medir neste cômodo.</p>' : `${c ? `<div class="note ${c}">${t}</div>` : `<p class="sub">${t}</p>`}<ul class="list">${o.d.map((d, i) => (d ? `<li><button data-g="${i}">${i ? 'Diagonal que sobe' : 'Diagonal que desce'}<small>${d.val != null ? C.fmt(d.val) + ' m medidos' : 'não medida'}${d.known ? ', ' + C.fmt(d.len) + ' m no esquadro' : ''}</small></button></li>` : '')).join('')}</ul>${o.rect ? '' : '<p class="sub">Cômodo recortado: aparecem as diagonais mais longas em linha livre.</p>'}` +
+    const s = sheet((o.state === 'tilt' ? 'Diagonais: ' : 'Esquadro: ') + esc(roomName(r)), !any ? '<p class="sub">Não há uma diagonal livre para medir neste cômodo.</p>' : `${c ? `<div class="note ${c}">${t}</div>` : `<p class="sub">${t}</p>`}<ul class="list">${o.d.map((d, i) => (d ? `<li><button data-g="${i}">${i ? 'Diagonal que sobe' : 'Diagonal que desce'}<small>${d.val != null ? C.fmt(d.val) + ' m medidos' : 'não medida'}${d.known ? ', ' + C.fmt(d.len) + (o.state === 'tilt' ? ' m pelo desenho' : ' m no esquadro') : ''}</small></button></li>` : '')).join('')}</ul>${o.rect ? '' : '<p class="sub">Cômodo recortado: aparecem as diagonais mais longas em linha livre.</p>'}` +
       `<div class="row"><button class="btn sec" id="qC">Fechar</button>${nx >= 0 ? '<button class="btn" id="qN">Medir diagonal</button>' : ''}</div>`);
     s.querySelectorAll('[data-g]').forEach(b => (b.onclick = () => diagSheet(r, +b.dataset.g))); $('#qC').onclick = () => { closeSheet(); fit(); draw(); }; if (nx >= 0) $('#qN').onclick = () => diagSheet(r, nx); draw();
   }
@@ -253,7 +263,7 @@
       if (A.conflicts.length > had) { closeSheet(); return listSheet(); } if (walk) next(); else closeSheet(); };
     s.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => press(b.dataset.k))); s.querySelectorAll('[data-m]').forEach(b => (b.onclick = () => { mode = b.dataset.m; err = ''; show(); }));
     $('#mOk').onclick = save; if (cur) $('#mX').onclick = () => { commit(C.removeMeasure(P, r.key)); closeSheet(); };
-    else $('#mS').onclick = () => { const i = A.missing.findIndex(e => e.key === r.key), nx = A.missing[i + 1]; if (walk && i >= 0 && nx) measureSheet(nx); else closeSheet(); };
+    else $('#mS').onclick = () => { const i = A.missing.findIndex(e => e.key === r.key), nx = A.missing[i + 1]; if (walk && i >= 0 && nx) ask(nx); else closeSheet(); };
     onKey = e => { if (/^\d$/.test(e.key)) press(e.key); else if (e.key === ',' || e.key === '.') press(','); else if (e.key === 'Backspace') press('del'); else if (e.key === 'Enter') { e.preventDefault(); save(); } };
     show(); reveal(...runPt(r));
   }
@@ -277,7 +287,7 @@
       q.w = rd('#oW'); q.h = rd('#oH'); q.sill = o.kind === 'window' ? rd('#oS') : 0; q.d = rd('#oD'); q.ref = refs[i].ref; q.dir = refs[i].dir;
       if (!(q.w > 0) || !(q.h > 0) || !(q.sill >= 0) || !(q.d >= 0)) return fail('Preencha todas as medidas com números.');
       if (!C.opFits(N, q)) return fail('Com essas medidas a abertura não cabe no trecho ou encosta em outra.'); q.ok = true; commit(N); if (walk) next(); else closeSheet(); };
-    const [lo, hi] = C.opSpan(P, o), m = (lo + hi) / 2, c = P.lines[w.line].pos; reveal(v ? c : m, v ? m : c);
+    reveal(...opMid(o));
   }
   function wallSheet(h) { const l = P.lines[h.w.line]; const s = sheet('Parede', `<p class="sub">A espessura vale para toda a parede alinhada.</p><div class="seg">${[0.1, 0.12, 0.15, 0.2, 0.25].map(t => `<button data-e="${t}" aria-pressed="${Math.abs(t - l.t) < 1e-6}">${Math.round(t * 100)} cm</button>`).join('')}</div>${num('wT', 'Outra espessura (m)', l.t, 3)}<p class="emsg" id="wE" hidden></p><div class="row"><button class="btn del" id="wX">Apagar trecho</button><button class="btn" id="wOk">Salvar</button></div>`);
     s.querySelectorAll('[data-e]').forEach(b => (b.onclick = () => { $('#wT').value = C.fmt(+b.dataset.e, 3); s.querySelectorAll('[data-e]').forEach(q => q.setAttribute('aria-pressed', q === b)); }));
@@ -322,7 +332,7 @@
 
   /* ---------- Telhado ---------- */
   const SN = { top: 'Em cima', bottom: 'Embaixo', left: 'Esquerda', right: 'Direita' };
-  function dragRoof(s) { if (!T.rooms.length) return toast('Feche pelo menos um cômodo antes de lançar o telhado.'); const a = s[0], b = s[s.length - 1], r = C.draftRoof(P, [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)]); if (!r) return toast('Arraste de uma parede até a parede oposta, cobrindo a área do telhado.'); roofSheet(r); }
+  function dragRoof(s) { if (!T.rooms.length) return toast('Feche pelo menos um cômodo antes de lançar o telhado.'); const a = nominal(s[0]), b = nominal(s[s.length - 1]), r = C.draftRoof(P, [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)]); if (!r) return toast('Arraste de uma parede até a parede oposta, cobrindo a área do telhado.'); roofSheet(r); }
   function roofSheet(r0) {
     if (!r0) return toast('Desenhe as paredes antes de lançar o telhado.');
     let r = C.clone(r0), err = ''; const old = !!r.id;
@@ -360,18 +370,20 @@
 
   function listSheet() {
     if (!P.walls.length) return; const li = (r, x) => { const [a, b] = runName(r); return `<li><button data-k="${esc(r.key)}">${esc(a)}, ${b}<small>${x}</small></button></li>`; };
-    const rk = {}; T.runs.forEach(r => (rk[r.key] = r)); const row = m => (rk[m.key] ? li(rk[m.key], C.fmt(m.val) + ' m' + (m.mode === 'axis' ? ', no eixo' : '')) : `<li><button data-d="${esc(m.key)}">Medida de antes da mudança no desenho<small>${C.fmt(m.val)} m. Toque para remover.</small></button></li>`);
-    let h = A.conflicts.map(c => `<div class="note bad"><b>Diferença de ${gap(c.gap)}</b><br>Estas medidas deveriam fechar entre si. Meça de novo a mais suspeita.</div><ul class="list">${[c.m, ...c.path].map(row).join('')}</ul>`).join('');
-    if (A.missing.length) h += `<p class="sub">Para fechar a planta, faltam:</p><ul class="list">${A.missing.map(r => li(r, 'croqui: ' + C.fmt(C.runLength(P, r)) + ' m')).join('')}</ul>`;
+    const rk = {}; T.runs.forEach(r => (rk[r.key] = r)); const row = m => (m.diag ? dgRow(m) : rk[m.key] ? li(rk[m.key], C.fmt(m.val) + ' m' + (m.mode === 'axis' ? ', no eixo' : '')) : `<li><button data-d="${esc(m.key)}">Medida de antes da mudança no desenho<small>${C.fmt(m.val)} m. Toque para remover.</small></button></li>`);
+    const dgOf = m => { for (const o of A.square) { const i = o.d.findIndex(d => d && d.id === m.id); if (i >= 0) return [o.r, i]; } return null; }, dgRow = m => { const k = dgOf(m); return k ? `<li><button data-dg="${k.join()}">${esc(roomName(k[0]))}, diagonal<small>${C.fmt(m.val)} m</small></button></li>` : ''; };
+    let h = A.conflicts.map(c => `<div class="note bad">${c.never ? '<b>Estas medidas não formam um cômodo possível</b><br>Meça de novo os lados e a diagonal.' : `<b>Diferença de ${gap(c.gap)}</b><br>Estas medidas deveriam fechar entre si. Meça de novo a mais suspeita.${W ? ' Se estiverem certas, pode faltar marcar outra parede inclinada.' : ''}`}</div><ul class="list">${[c.m, ...c.path].map(row).join('')}</ul>`).join('');
+    if (A.missing.length) h += `<p class="sub">Para fechar a planta, faltam:</p><ul class="list">${A.missing.map(r => r.diag ? `<li><button data-dg="${r.r},${r.slot}">${esc(roomName(r.r))}, diagonal<small>define o ângulo da parede inclinada</small></button></li>` : li(r, 'croqui: ' + C.fmt(C.runLength(P, r)) + ' m')).join('')}</ul>`;
     if (A.opsPending.length) { const n = C.opNames(P); h += `<p class="sub">Aberturas com posição estimada:</p><ul class="list">${A.opsPending.map(o => `<li><button data-o="${o.id}">${KN[o.kind]} ${n[o.id]}</button></li>`).join('')}</ul>`; }
     const sq = A.square.filter(o => o.count || o.d.some(Boolean)), ST = { none: 'diagonais não medidas', wait: 'conferência incompleta', one: 'uma diagonal confere, falta a outra', ok: 'no esquadro', off1: 'uma diagonal não bate com os lados', skew: 'fora de esquadro', sides: 'diagonais não batem com os lados' };
-    if (sq.length) h += `<p class="sub">Esquadro dos cômodos:</p><ul class="list">${sq.map(o => `<li><button data-q="${o.r}">${esc(roomName(o.r))}<small>${ST[o.state]}</small></button></li>`).join('')}</ul>`;
+    if (sq.length) h += `<p class="sub">Esquadro dos cômodos:</p><ul class="list">${sq.map(o => `<li><button data-q="${o.r}">${esc(roomName(o.r))}<small>${o.state === 'tilt' ? (o.bad ? 'a diagonal não confere' : o.need ? 'parede inclinada, faltam medidas' : o.checked ? 'parede inclinada, formato conferido' : 'parede inclinada, falta conferir pela diagonal') : ST[o.state]}</small></button></li>`).join('')}</ul>`;
     if (A.staleDiags.length) h += `<ul class="list">${A.staleDiags.map(m => `<li><button data-z="${m.id}">Diagonal de antes da mudança no desenho<small>${C.fmt(m.val)} m. Toque para remover.</small></button></li>`).join('')}</ul>`;
     if ((P.stairs || []).length) h += `<p class="sub">Escadas:</p><ul class="list">${P.stairs.map((s, i) => `<li><button data-e="${s.id}">E${i + 1}: ${C.STAIR[s.type]}<small>${s.n} espelhos de ${C.fmt(C.stairInfo(s).e * 100, 1)} cm${A.stairBad.includes(s) ? ', em cima de parede' : ''}</small></button></li>`).join('')}</ul>`;
     if (!A.conflicts.length && P.meas.length) h += `<p class="sub">Medidas feitas:</p><ul class="list">${P.meas.map(row).join('')}</ul>`;
     const s = sheet('Conferência', h || '<p class="sub">Nada pendente.</p>');
     s.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => { walk = false; measureSheet(rk[b.dataset.k]); })); s.querySelectorAll('[data-o]').forEach(b => (b.onclick = () => { walk = false; opSheet(b.dataset.o); }));
     s.querySelectorAll('[data-e]').forEach(b => (b.onclick = () => stairSheet(P.stairs.find(e => e.id === b.dataset.e))));
+    s.querySelectorAll('[data-dg]').forEach(b => (b.onclick = () => { walk = false; diagSheet(...b.dataset.dg.split(',').map(Number)); }));
     s.querySelectorAll('[data-q]').forEach(b => (b.onclick = () => squareSheet(+b.dataset.q))); s.querySelectorAll('[data-z]').forEach(b => (b.onclick = () => { commit(C.removeDiagonal(P, b.dataset.z)); listSheet(); }));
     s.querySelectorAll('[data-d]').forEach(b => (b.onclick = () => { commit(C.removeMeasure(P, b.dataset.d)); listSheet(); }));
   }
@@ -403,7 +415,7 @@
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); toast(`${name} salvo nos downloads.`); }
   const slug = () => P.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'levantamento';
   function exportSheet() {
-    const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas'); if (A.stairBad.length) w.push('escada em cima de parede'); if (P.tilts && P.tilts.length) w.push(plural(P.tilts.length, 'parede inclinada desenhada a 90°', 'paredes inclinadas desenhadas a 90°')); if (A.skew.length) w.push(plural(A.skew.length, 'cômodo com esquadro a conferir', 'cômodos com esquadro a conferir'));
+    const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas'); if (A.stairBad.length) w.push('escada em cima de parede'); if (A.tiltOff.length) w.push(plural(A.tiltOff.length, 'parede inclinada desenhada a 90°', 'paredes inclinadas desenhadas a 90°')); if (A.skew.length) w.push(plural(A.skew.length, 'cômodo com esquadro a conferir', 'cômodos com esquadro a conferir'));
     const s = sheet('Exportar', e ? '<p class="sub">Desenhe pelo menos uma parede para exportar.</p>' : `${w.length ? `<div class="note"><b>O levantamento tem pendências:</b> ${w.join('; ')}. O aviso também vai no desenho.</div>` : ''}
       <p class="f">Unidade do desenho</p><div class="seg" id="xU">${['m', 'cm', 'mm'].map(u => `<button data-u="${u}">${u}</button>`).join('')}</div><p class="f">Escala dos textos e cotas</p><div class="seg" id="xS">${[50, 75, 100].map(u => `<button data-s="${u}">1/${u}</button>`).join('')}</div>
       <div class="row"><button class="btn" id="xD">Planta em DXF (AutoCAD)</button></div><div class="row"><button class="btn sec" id="xJ">Backup do levantamento</button></div>`); if (e) return;

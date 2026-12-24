@@ -31,7 +31,7 @@
   }
 
   /* ---------- Topologia: cômodos e lados mensuráveis ---------- */
-  function topology(P) {
+  function topo0(P) {
     const L = { x: sorted(P, 'x'), y: sorted(P, 'y') }, ix = {};
     for (const a of ['x', 'y']) L[a].forEach((id, i) => (ix[id] = i));
     const nx = L.x.length, ny = L.y.length;
@@ -117,13 +117,14 @@
     }
     return { runs, rooms, outer, regionAt };
   }
-  const signature = P => topology(P).runs.map(r => r.key).sort().join(';');
+  const signature = P => topo0(P).runs.map(r => r.key).sort().join(';');
 
   /* ---------- Medidas ---------- */
   const half = (P, s, id) => (s * P.lines[id].t) / 2;
   /* Distância entre eixos equivalente a uma medida feita com a trena. */
   const axisDist = (P, m) => (m.mode === 'axis' ? m.val : m.val - half(P, m.sp, m.p) - half(P, m.sq, m.q));
-  const runLength = (P, r, mode) => pos(P, r.q) - pos(P, r.p) + (mode === 'axis' ? 0 : half(P, r.sp, r.p) + half(P, r.sq, r.q));
+  const runLength = (P, r, mode) => { const G = geo(P); return G ? G.runLen(r, mode) : runLen0(P, r, mode); };
+  const runLen0 = (P, r, mode) => pos(P, r.q) - pos(P, r.p) + (mode === 'axis' ? 0 : half(P, r.sp, r.p) + half(P, r.sq, r.q));
 
   function solve(P) {
     for (const axis of ['x', 'y']) {
@@ -185,19 +186,21 @@
       (adj[m.p] = adj[m.p] || []).push({ to: m.q, d, m });
       (adj[m.q] = adj[m.q] || []).push({ to: m.p, d: -d, m });
     }
-    const byKey = {}; P.meas.forEach(m => (byKey[m.key] = m));
+    const G = geo(P), byKey = {}; P.meas.forEach(m => (byKey[m.key] = m));
+    if (G) { conflicts.length = 0; conflicts.push(...G.conflicts); maxGap = G.maxGap; }
     const state = {};
-    for (const r of T.runs) state[r.key] = byKey[r.key] ? 'measured' : uf.find(r.p) === uf.find(r.q) ? 'derived' : 'missing';
+    for (const r of T.runs) state[r.key] = byKey[r.key] ? 'measured' : (G ? G.known[r.key] : uf.find(r.p) === uf.find(r.q)) ? 'derived' : 'missing';
     const stairBad = (P.stairs || []).filter(s => !stairFits(P, s));
-    const sq = squareness(P, T, uf), skew = sq.rooms.filter(o => ['skew', 'off1', 'sides'].includes(o.state));
+    const sq = squareness(P, T, uf, conflicts), skew = sq.rooms.filter(o => ['skew', 'off1', 'sides'].includes(o.state));
     const missing = [];
     const order = T.runs.slice().sort((a, b) => (a.region === T.outer) - (b.region === T.outer) || a.region - b.region);
     for (const r of order) if (uf.join(r.p, r.q)) missing.push(r);
+    if (G) missing.splice(0, missing.length, ...G.missing);
     const axes = new Set(Object.values(P.lines).map(l => l.axis)).size;
     const loose = Math.max(0, uf.count() - axes);
     const opsPending = P.ops.filter(o => !o.ok);
     const bad = new Set(); conflicts.forEach(c => { bad.add(c.m.key); c.path.forEach(m => bad.add(m.key)); });
-    return { state, byKey, missing, conflicts, bad, loose, opsPending, maxGap, square: sq.rooms, staleDiags: sq.stale, skew, stairBad,
+    return { state, byKey, missing, conflicts, bad, loose, opsPending, maxGap, square: sq.rooms, staleDiags: sq.stale, skew, stairBad, tiltOff: (P.tilts || []).length ? tiltState(P).off : [],
       done: P.walls.length > 0 && !missing.length && !conflicts.length && !loose && !opsPending.length && !skew.length && !stairBad.length };
   }
 
@@ -221,7 +224,8 @@
     });
   }
   /* As duas diagonais de um cômodo (0 = desce para a direita, 1 = sobe). Em cômodo recortado, a mais longa em linha livre. */
-  function roomDiagonals(P, T, room) {
+  function roomDiagonals(P, T, room, G) {
+    const real = c => (G && G.diagPt(c)) || cornerPt(P, c);
     const seen = {}, runs = T.runs.filter(r => r.region === room.r), out = [null, null];
     for (const r of runs) for (const [id, s, dir] of [[r.p, r.sp, 1], [r.q, r.sq, -1]]) if (s === -1) {
       const c = r.axis === 'x' ? { x: id, y: r.line, sx: dir, sy: r.side } : { x: r.line, y: id, sx: r.side, sy: dir };
@@ -234,19 +238,23 @@
       if (p[0] > q[0]) { [a, b] = [b, a]; [p, q] = [q, p]; }
       const w = q[0] - p[0], h = Math.abs(q[1] - p[1]);
       if (w < 0.3 || h < 0.3 || crossesWall(P, p, q)) continue;
+      if (G) { p = real(a); q = real(b); }
       const m = saved[cornerKey(a) + '|' + cornerKey(b)];
-      all.push({ slot: q[1] > p[1] ? 0 : 1, a, b, p, q, w, h, len: Math.hypot(w, h), id: m && m.id, val: m ? m.val : null });
+      all.push({ slot: q[1] > p[1] ? 0 : 1, a, b, p, q, w, h, len: Math.hypot(q[0] - p[0], q[1] - p[1]), id: m && m.id, val: m ? m.val : null });
     }
     for (const d of all) { const c = out[d.slot]; if (!c || (d.val != null) > (c.val != null) || ((d.val != null) === (c.val != null) && d.len > c.len + EPS)) out[d.slot] = d; }
     return { rect, d: out, ids: all.filter(d => d.id).map(d => d.id) };
   }
-  /* state: none (sem diagonal) | wait (não dá para concluir) | one (uma bate) | ok | off1 (uma não bate) | skew (fora de esquadro) | sides (iguais entre si, mas não com os lados) */
-  function squareness(P, T, uf) {
-    const known = d => uf.find(d.a.x) === uf.find(d.b.x) && uf.find(d.a.y) === uf.find(d.b.y), used = new Set();
+  /* state: none (sem diagonal) | wait (não dá para concluir) | one (uma bate) | ok | off1 (uma não bate) | skew (fora de esquadro) | sides (iguais entre si, mas não com os lados)
+     tilt: cômodo com parede inclinada; ali as diagonais definem o formato, em vez de conferir o esquadro. */
+  function squareness(P, T, uf, conflicts) {
+    const G = geo(P), known = d => uf.find(d.a.x) === uf.find(d.b.x) && uf.find(d.a.y) === uf.find(d.b.y), used = new Set();
     const rooms = T.rooms.map(room => {
-      const R = roomDiagonals(P, T, room), M = R.d.filter(d => d && d.val != null), over = v => Math.abs(v) > P.tol + EPS;
+      const R = roomDiagonals(P, T, room, G), M = R.d.filter(d => d && d.val != null), over = v => Math.abs(v) > P.tol + EPS;
       R.ids.forEach(i => used.add(i)); R.d.forEach(d => { if (d) { d.known = known(d); d.diff = d.val == null ? null : d.val - d.len; } });
       const o = { r: room.r, rect: R.rect, d: R.d, count: M.length, state: 'none', gap: 0, angle: null };
+      if (G && G.tilted.has(room.r)) { const k = G.dk[room.r]; R.d.forEach((d, i) => { if (d) d.known = k[i]; }); o.state = 'tilt';
+        o.need = room.keys.some(e => !G.known[e]) || !R.d.some((d, i) => d && k[i]); o.bad = conflicts.find(c => c.m.diag && R.d.some(d => d && d.id === c.m.id)) || null; o.checked = !o.need && M.length === 2 && !o.bad; return o; }
       if (!M.length) return o;
       const kn = M.every(d => d.known), dev = s => (Math.abs(s) < 1 ? Math.abs((Math.asin(s) * 180) / Math.PI) : null);
       if (M.length === 2 && (R.rect || kn)) {
@@ -262,12 +270,18 @@
     });
     return { rooms, stale: (P.diags || []).filter(m => !used.has(m.id)) };
   }
+  /* A diagonal pertence a um cômodo com parede inclinada? */
+  const T0room = (P, G, d) => G.T.rooms.some(r => G.tilted.has(r.r) && roomDiagonals(P, G.T, r, null).d.some(e => e && cornerKey(e.a) === cornerKey(d.a) && cornerKey(e.b) === cornerKey(d.b)));
   function setDiagonal(P0, d, val) {
     if (!(val > 0) || val > 500) return { ok: false, msg: 'Digite uma medida maior que zero.' };
-    if (d.known && (val <= Math.abs(d.w - d.h) + EPS || val >= d.w + d.h - EPS || Math.abs(val - d.len) > 0.25 * d.len))
+    const Gt = geo(P0), tilt = Gt && T0room(P0, Gt, d);
+    if (tilt) { const p = [d.a, d.b].map(Gt.diagPt), bad = [{ x: d.a.x, y: d.b.y, sx: d.a.sx, sy: d.b.sy }, { x: d.b.x, y: d.a.y, sx: d.b.sx, sy: d.a.sy }].some(c => { const q = Gt.diagPt(c); if (!q) return false; const m = V2.len(V2.sub(q, p[0])), n = V2.len(V2.sub(q, p[1])); return val >= m + n - EPS || val <= Math.abs(m - n) + EPS; });
+      if (bad) return { ok: false, msg: 'Essa diagonal não combina com os lados do cômodo. Confira o valor e os cantos.' }; }
+    if (!tilt && d.known && (val <= Math.abs(d.w - d.h) + EPS || val >= d.w + d.h - EPS || Math.abs(val - d.len) > 0.25 * d.len))
       return { ok: false, msg: 'Essa diagonal não combina com os lados do cômodo. Confira o valor e os cantos.' };
     const P = clone(P0); P.diags = (P.diags || []).filter(m => m.id !== d.id);
     P.diags.push({ id: nid(P, 'd'), a: d.a, b: d.b, val });
+    if (tilt && !shapeOk(P, P0)) return { ok: false, msg: NOSHAPE };
     return { ok: true, P };
   }
   function removeDiagonal(P0, id) { const P = clone(P0); P.diags = (P.diags || []).filter(m => m.id !== id); return P; }
@@ -285,13 +299,17 @@
     solve(P);
     if (signature(P) !== before || !orderOk(P))
       return { ok: false, msg: 'Com essa medida, uma parede passaria por cima de outra. Confira este valor e os vizinhos.' };
+    if (!shapeOk(P, P0)) return { ok: false, msg: NOSHAPE };
     return { ok: true, P };
   }
-  const orderOk = P => P.walls.every(w => pos(P, w.b) - pos(P, w.a) > 0.01) && topology(P).runs.every(r => runLength(P, r) > 0);
+  const orderOk = P => P.walls.every(w => pos(P, w.b) - pos(P, w.a) > 0.01) && topo0(P).runs.every(r => runLen0(P, r) > 0);
+  /* Com parede inclinada, a medida nova não pode tornar o cômodo impossível. */
+  const shapeOk = (P, P0) => { const G = geo(P), G0 = P0 && geo(P0); return !G || G.valid || !!(G0 && !G0.valid); };
+  const NOSHAPE = 'Com essa medida, os lados e a diagonal não formam um cômodo possível. Confira este valor e os vizinhos.';
   function removeMeasure(P0, key) { const P = clone(P0); P.meas = P.meas.filter(m => m.key !== key); solve(P); return P; }
   function setThickness(P0, line, t) {
     const P = clone(P0), before = signature(P); P.lines[line].t = t; solve(P);
-    return signature(P) === before && orderOk(P) ? { ok: true, P } : { ok: false, msg: 'Essa espessura não cabe no desenho.' };
+    return signature(P) === before && orderOk(P) && shapeOk(P, P0) ? { ok: true, P } : { ok: false, msg: 'Essa espessura não cabe no desenho.' };
   }
 
   /* ---------- Croqui: do risco do dedo às paredes ---------- */
@@ -457,14 +475,165 @@
   }
 
   /* ---------- Paredes inclinadas na obra ----------
-     Só uma marca no trecho { line, a, b }: o desenho e as contas continuam a 90°. */
+     Marca no trecho { line, a, b }. Se os cômodos vizinhos têm quatro lados, ele passa a seguir as medidas (ver geo);
+     senão, fica só a marca e o desenho continua a 90°. */
   function toggleTilt(P0, wallId, c) {
     const P = clone(P0), w = P.walls.find(e => e.id === wallId), [a, b] = neighbors(P, w, c, c);
-    const on = (P.tilts || []).filter(t => t.line === w.line && pos(P, t.a) <= c && c <= pos(P, t.b));
+    const Z = tiltScope(P, topo0(P)), here = Z.segs.find(s => s.w.id === w.id && s.a === a && s.b === b), side = here ? Z.group(here).set : new Set();
+    const on = (P.tilts || []).filter(t => t.line === w.line && ((pos(P, t.a) <= c && c <= pos(P, t.b)) || (Z.on.includes(t) && [...side].some(s => s.line === t.line && pos(P, s.a) >= pos(P, t.a) - EPS && pos(P, s.b) <= pos(P, t.b) + EPS))));
     P.tilts = (P.tilts || []).filter(t => !on.includes(t));
     if (!on.length) P.tilts.push({ id: nid(P, 'i'), line: w.line, a, b });
-    return { P, on: !on.length };
+    return { P, on: !on.length, flat: !on.length && tiltState(P).off.some(t => t.line === w.line && t.a === a && t.b === b) };
   }
+
+  /* ---------- Paredes inclinadas ----------
+     As linhas a 90° continuam como esqueleto do desenho. Com parede marcada, cada canto (nó = cruzamento de duas linhas)
+     ganha posição própria: trecho não marcado segue exatamente na horizontal ou na vertical, trecho marcado fica livre, e as
+     posições saem das medidas e diagonais por mínimos quadrados. Só vale quando os cômodos dos dois lados têm quatro lados.
+     Direções no nó, em sentido horário na tela: 0 direita, 1 baixo, 2 esquerda, 3 cima. */
+  const V2 = { sub: (a, b) => [a[0] - b[0], a[1] - b[1]], add: (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k], dot: (a, b) => a[0] * b[0] + a[1] * b[1], cross: (a, b) => a[0] * b[1] - a[1] * b[0], len: a => Math.hypot(a[0], a[1]), unit: a => { const l = Math.hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; } };
+  const nodeKey = (P, line, ref) => (P.lines[line].axis === 'x' ? line + '|' + ref : ref + '|' + line);
+  const isQuad = (T, r) => { const u = T.runs.filter(e => e.region === r); return r !== T.outer && u.length === 4 && u.every(e => e.sp === -1 && e.sq === -1); };
+  /* Trechos de parede entre cruzamentos e quais ficam livres para inclinar. */
+  function tiltScope(P, T) {
+    const segs = [];
+    for (const w of P.walls) { const c = crossings(P, w); for (let i = 1; i < c.length; i++) segs.push({ i: segs.length, w, line: w.line, a: c[i - 1], b: c[i] }); }
+    const inside = (s, line, p, q) => s.line === line && pos(P, s.a) >= pos(P, p) - EPS && pos(P, s.b) <= pos(P, q) + EPS;
+    const runSegs = {}; T.runs.forEach(r => (runSegs[r.key] = segs.filter(s => inside(s, r.line, r.p, r.q))));
+    const runsOf = segs.map(() => []); T.runs.forEach(r => runSegs[r.key].forEach(s => runsOf[s.i].push(r)));
+    const quad = {}; T.rooms.forEach(r => (quad[r.r] = isQuad(T, r.r)));
+    /* Um lado de cômodo é uma parede reta: marcar um pedaço marca o lado inteiro. */
+    const group = s0 => { const set = new Set([s0]), Q = [s0]; let ok = false, bad = false;
+      while (Q.length) for (const r of runsOf[Q.pop().i]) { if (r.region === T.outer) continue; if (!quad[r.region]) { bad = true; continue; } ok = true; runSegs[r.key].forEach(e => { if (!set.has(e)) { set.add(e); Q.push(e); } }); }
+      return { set, ok: ok && !bad }; };
+    const free = new Set(), on = [], off = [];
+    for (const t of P.tilts || []) { const S = segs.filter(s => inside(s, t.line, t.a, t.b)), G = S.map(group); if (S.length && G.every(g => g.ok)) { on.push(t); G.forEach(g => g.set.forEach(e => free.add(e))); } else off.push(t); }
+    return { segs, runSegs, runsOf, quad, group, free, on, off };
+  }
+  const geoMemo = new WeakMap();
+  function geo(P, force) {
+    if (!force && !(P.tilts && P.tilts.length)) return null;
+    const k = JSON.stringify([P.lines, P.walls, P.meas, P.diags, P.tilts, P.tol]), m = geoMemo.get(P);
+    if (!force && m && m.k === k) return m.G;
+    const G = buildGeo(P, force); if (!force) geoMemo.set(P, { k, G }); return G;
+  }
+  function buildGeo(P, force) {
+    const T = topo0(P), Z = tiltScope(P, T); if (!force && !Z.free.size) return null;
+    const { segs, runSegs, runsOf, quad, free } = Z, N = {}, order = [];
+    const node = (line, ref) => { const k = nodeKey(P, line, ref); if (!N[k]) { const [x, y] = k.split('|'); N[k] = { k, x, y, arm: {} }; order.push(N[k]); } return N[k]; };
+    for (const s of segs) { s.A = node(s.line, s.a); s.B = node(s.line, s.b); s.t = P.lines[s.line].t; s.v = P.lines[s.line].axis === 'x'; s.A.arm[s.v ? 1 : 0] = { s, to: s.B, t: s.t }; s.B.arm[s.v ? 3 : 2] = { s, to: s.A, t: s.t }; }
+    /* Grupo solto só de paredes inclinadas: o lado horizontal mais comprido serve de referência, para a planta não girar. */
+    const uf = unionFind(order.map(n => n.k)); segs.forEach(s => uf.join(s.A.k, s.B.k));
+    const held = new Set(segs.filter(s => !free.has(s)).map(s => uf.find(s.A.k))), pin = new Set();
+    T.runs.filter(r => r.axis === 'x' && quad[r.region]).sort((a, b) => runLen0(P, b) - runLen0(P, a)).forEach(r => { const c = uf.find(runSegs[r.key][0].A.k); if (!held.has(c)) { held.add(c); runSegs[r.key].forEach(s => pin.add(s)); } });
+    const loose = s => free.has(s) && !pin.has(s), cls = unionFind(order.flatMap(n => ['x' + n.k, 'y' + n.k]));
+    for (const id of Object.keys(P.lines)) { const ax = P.lines[id].axis, L = order.filter(n => n[ax] === id).sort((a, b) => pos(P, a[other(ax)]) - pos(P, b[other(ax)]));
+      for (let i = 1; i < L.length; i++) { const e = L[i - 1].arm[ax === 'x' ? 1 : 0]; if (!(e && loose(e.s))) cls.join(ax + L[i - 1].k, ax + L[i].k); } }
+    const ix = {}, start = []; order.forEach(n => { for (const a of ['x', 'y']) { const c = cls.find(a + n.k); if (!(c in ix)) { ix[c] = start.length; start.push(pos(P, n[a])); } n['v' + a] = ix[c]; } });
+    const nv = start.length; let val = start.slice(), rec = null;
+    const pt = n => { if (rec) { rec.add(n.vx); rec.add(n.vy); } return n.p || [val[n.vx], val[n.vy]]; };
+
+    /* Cantos: encontro das faces de dois braços vizinhos, no espaço que vai de d1 a d2 no sentido horário. */
+    const face = (n, d, cw) => { const e = n.arm[d], p = pt(n), u = V2.unit(V2.sub(pt(e.to), p)), m = cw ? [-u[1], u[0]] : [u[1], -u[0]]; return { p: V2.add(p, m, e.t / 2), u, m, t: e.t }; };
+    const turn = (n, d, cw) => { for (let i = 1; i <= 4; i++) { const e = (d + (cw ? i : 4 - i)) % 4; if (n.arm[e]) return e; } return d; };
+    const corner = (n, d1, d2) => { const f = face(n, d1, true), g = face(n, d2, false), c = V2.cross(f.u, g.u);
+      if ((d2 - d1 + 4) % 4 === 2 || Math.abs(c) < 0.05) { const m = V2.add(f.m, g.m), l = V2.dot(m, m) || 1; return V2.add(pt(n), m, f.t / l); }
+      return V2.add(f.p, f.u, V2.cross(V2.sub(g.p, f.p), g.u) / c); };
+    const cornerAt = (n, d, cw) => { const e = turn(n, d, cw); return e === d ? face(n, d, cw).p : cw ? corner(n, d, e) : corner(n, e, d); };
+    const runEnds = r => { const h = r.axis === 'x', cw = h === r.side > 0; return [cornerAt(N[nodeKey(P, r.line, r.p)], h ? 0 : 1, cw), cornerAt(N[nodeKey(P, r.line, r.q)], h ? 2 : 3, !cw)]; };
+    const runLen = (r, mode) => { const [a, b] = mode === 'axis' ? [pt(N[nodeKey(P, r.line, r.p)]), pt(N[nodeKey(P, r.line, r.q)])] : runEnds(r); return V2.len(V2.sub(b, a)); };
+    const diagPt = c => { const n = N[c.x + '|' + c.y]; if (!n) return null; const h = c.sx > 0 ? 0 : 2, v = c.sy > 0 ? 1 : 3; return !n.arm[h] || !n.arm[v] ? null : (v - h + 4) % 4 === 1 ? corner(n, h, v) : corner(n, v, h); };
+    const diagLen = d => V2.len(V2.sub(diagPt(d.b), diagPt(d.a)));
+
+    /* Mínimos quadrados: cada observação é { f: valor calculado, d: valor medido, w: peso }. */
+    const grad = o => { if (!o.dep) { rec = new Set(); o.f(); o.dep = [...rec]; rec = null; } const g = {}, h = 1e-6; for (const i of o.dep) { const s = val[i]; val[i] = s + h; const a = o.f(); val[i] = s - h; g[i] = (a - o.f()) / (2 * h); val[i] = s; } return g; };
+    const cost = O => O.reduce((t, o) => t + (o.w * (o.f() - o.d)) ** 2, 0);
+    const fitTo = O => { for (let it = 0; it < 30; it++) {
+      const M = Array.from({ length: nv }, () => new Float64Array(nv + 1)), c0 = cost(O);
+      for (const o of O) { const g = grad(o), e = o.d - o.f(), K = Object.keys(g), w = o.w * o.w; for (const i of K) { if (!g[i]) continue; for (const j of K) M[i][j] += w * g[i] * g[j]; M[i][nv] += w * g[i] * e; } }
+      for (let c = 0; c < nv; c++) { let pv = c; for (let r = c + 1; r < nv; r++) if (Math.abs(M[r][c]) > Math.abs(M[pv][c])) pv = r; [M[c], M[pv]] = [M[pv], M[c]]; for (let r = c + 1; r < nv; r++) { const f = M[r][c] / M[c][c]; if (f) for (let k = c; k <= nv; k++) M[r][k] -= f * M[c][k]; } }
+      const dx = new Array(nv); for (let r = nv - 1; r >= 0; r--) { let s = M[r][nv]; for (let k = r + 1; k < nv; k++) s -= M[r][k] * dx[k]; dx[r] = s / M[r][r]; }
+      const v0 = val.slice(); let k = 1; for (; k > 1e-3; k /= 2) { val = v0.map((v, i) => v + k * dx[i]); if (cost(O) <= c0 + 1e-15) break; }
+      if (Math.max(...dx.map(Math.abs)) * k < 1e-9) break;
+    } };
+    const base = [], hard = [], bend = (a, b, c) => () => { const p = pt(a), u = V2.unit(V2.sub(pt(c), p)); return V2.cross(u, V2.sub(pt(b), p)); };
+    start.forEach((v, i) => base.push({ f: () => { if (rec) rec.add(i); return val[i]; }, d: v, w: 1e-4 }));
+    segs.forEach(s => { const a = s.v ? 1 : 0; base.push({ f: () => pt(s.B)[a] - pt(s.A)[a], d: pos(P, s.b) - pos(P, s.a), w: 1e-3 }); if (loose(s)) { base.push({ f: () => pt(s.B)[1 - a] - pt(s.A)[1 - a], d: 0, w: 1e-3 }); const e = s.B.arm[a]; if (e && loose(e.s)) base.push({ f: bend(s.A, s.B, e.to), d: 0, w: 0.02 }); } });
+    T.runs.forEach(r => { const S = runSegs[r.key].slice().sort((a, b) => pos(P, a.a) - pos(P, b.a)); if (!quad[r.region] || !S.some(loose)) return; for (let i = 1; i < S.length; i++) hard.push({ f: bend(S[0].A, S[i].A, S[S.length - 1].B), d: 0, w: 50 }); });
+    const rk = {}, items = [], tilted = new Set(); T.runs.forEach(r => { rk[r.key] = r; if (quad[r.region] && runSegs[r.key].some(s => free.has(s))) tilted.add(r.region); });
+    const one = (id, ax) => { const v = new Set(order.filter(n => n[ax] === id).map(n => n['v' + ax])); return v.size === 1 ? [...v][0] : -1; };
+    for (const m of P.meas) { const r = rk[m.key]; if (r) { const i = r.axis === 'x' ? 1 : 0, a = N[nodeKey(P, r.line, r.p)], b = N[nodeKey(P, r.line, r.q)]; items.push({ m, f: () => runLen(r, m.mode), d: m.val, w: 1, tol: P.tol, lean: runSegs[r.key].some(loose) ? { f: () => pt(b)[i] - pt(a)[i] } : null }); continue; }
+      const i = one(m.p, m.axis), j = one(m.q, m.axis); if (i >= 0 && j >= 0) items.push({ m, f: () => { if (rec) { rec.add(i); rec.add(j); } return val[j] - val[i]; }, d: axisDist(P, m), w: 1, tol: P.tol }); }
+    const diagRoom = {}; T.rooms.forEach(r => { if (tilted.has(r.r)) diagRoom[r.r] = roomDiagonals(P, T, r, null).d; });
+    Object.values(diagRoom).forEach(D => D.forEach(d => { if (d && d.val != null) items.push({ m: { id: d.id, diag: true, val: d.val }, diag: true, f: () => diagLen(d), d: d.val, w: 1, tol: 2 * P.tol }); }));
+    const soft = base.concat(hard); fitTo(soft.concat(items));
+
+    /* O que já está definido: linhas independentes do jacobiano, na ordem em que as medidas entram. */
+    const B = [], rowOf = o => { const g = grad(o), v = new Float64Array(nv); let l = 0; for (const i in g) { v[i] = g[i]; l += g[i] * g[i]; } l = Math.sqrt(l) || 1; return v.map(e => e / l); };
+    const reduce = o => { const v = rowOf(o), c = new Map(); for (let pass = 0; pass < 2; pass++) for (const b of B) { let k = 0; for (let i = 0; i < nv; i++) k += v[i] * b.v[i]; if (!k) continue; for (let i = 0; i < nv; i++) v[i] -= k * b.v[i]; b.c.forEach((x, y) => c.set(y, (c.get(y) || 0) + k * x)); } return { v, c, l: Math.hypot(...v) }; };
+    /* l = quanto a medida acrescenta (0 a 1). Valor baixo define mal: o comprimento da própria parede torta quase não diz o ângulo dela. */
+    const gain = o => reduce(o).l, isNew = o => gain(o) > 0.08, push = (o, min = 0.08) => { const r = reduce(o); if (r.l <= min) return r.c; const c = new Map(); r.c.forEach((x, y) => c.set(y, -x / r.l)); c.set(o, 1 / r.l); B.push({ v: r.v.map(e => e / r.l), c }); return null; };
+    const ob = r => ({ f: () => runLen(r) }), rank = r => (r.region === T.outer ? 2 : 0), cand = T.runs.map(r => ({ r, o: rank(r), g: r.region, q: ob(r) })).concat(Object.entries(diagRoom).flatMap(([r, D]) => D.map((d, slot) => d && { r: { diag: true, r: +r, slot, region: +r }, o: 1, g: +r, q: { f: () => diagLen(d) } }).filter(Boolean))).sort((a, b) => a.o - b.o || a.g - b.g);
+    const best = (L, get) => L.reduce((a, e) => { const l = gain(get(e)); return l > a.l + 1e-6 ? { e, l } : a; }, { e: null, l: 0.08 });
+    hard.forEach(o => push(o)); const firm = []; let rest = items.filter(o => { if (push(o, 0.25)) return true; firm.push(o); return false; });
+    for (;;) { const a = best(rest, o => o); if (!a.e) break; const b = best(cand, c => c.q); if (b.l > 2 * a.l) break; push(a.e); firm.push(a.e); rest = rest.filter(o => o !== a.e); }
+    /* O comprimento de uma parede torta só confere depois que o ângulo dela está definido. */
+    const extra = rest.filter(o => !(o.lean && isNew(o.lean))).map(o => [o, reduce(o)]);
+    const shown = val.slice(); fitTo(soft.concat(firm));
+    const conflicts = [], path = c => [...c].filter(([o, k]) => o.m && Math.abs(k) > 0.05).map(([o]) => o.m); let maxGap = 0;
+    firm.forEach(o => { const g = o.d - o.f(); if (Math.abs(g) > 0.004) conflicts.push({ m: o.m, path: firm.filter(e => e !== o && Math.abs(e.d - e.f()) > 0.001).map(e => e.m), gap: g, never: true }); });
+    if (!conflicts.length) extra.forEach(([o, { c, l }]) => { if (l > 0.08) return; const g = o.d - o.f(); maxGap = Math.max(maxGap, Math.abs(g)); if (Math.abs(g) > o.tol + EPS) conflicts.push({ m: o.m, path: path(c), gap: g }); });
+    val = shown;
+    const known = {}, diagKnown = d => !isNew({ f: () => diagLen(d) });
+    T.runs.forEach(r => (known[r.key] = !isNew(ob(r))));
+    const dk = {}; Object.entries(diagRoom).forEach(([r, D]) => (dk[r] = D.map(d => !!d && diagKnown(d))));
+    const missing = []; cand.forEach(c => { if (!push(c.q, 0.5)) missing.push(c.r); });
+    for (;;) { const a = best(cand, c => c.q); if (!a.e) break; push(a.e.q); missing.push(a.e.r); }
+
+    /* Contornos: anda pelas faces, sempre com o espaço à direita. */
+    const trace = (nodes, tag) => { const seen = new Set(), out = [];
+      for (const n0 of nodes) for (const d0 of Object.keys(n0.arm)) { if (seen.has(n0.k + '/' + d0)) continue; let n = n0, d = +d0; const L = { pts: [], region: tag ? tag(n0.arm[d0].s, +d0) : null };
+        do { seen.add(n.k + '/' + d); n = n.arm[d].to; const back = (d + 2) % 4, e = turn(n, back, false);
+          if (e === back) L.pts.push(face(n, back, false).p, face(n, back, true).p); else L.pts.push(corner(n, e, back)); d = e; } while (!(n === n0 && d === +d0));
+        out.push(L); } return out; };
+    const sideRegion = (s, d) => { const side = (d === 0 || d === 3) ? 1 : -1, r = runsOf[s.i].find(e => e.side === side); return r ? r.region : T.outer; };
+    const loops = trace(order, sideRegion), area = q => q.reduce((t, a, i) => { const b = q[(i + 1) % q.length]; return t + V2.cross(a, b); }, 0) / 2;
+    const convex = q => q.every((a, i) => V2.cross(V2.unit(V2.sub(q[(i + 1) % q.length], a)), V2.unit(V2.sub(q[(i + 2) % q.length], q[(i + 1) % q.length]))) > -0.02);
+    const valid = !conflicts.some(c => c.never) && T.runs.every(r => runLen(r) > 0.02) && T.rooms.every(r => { const L = loops.filter(l => l.region === r.r); return L.length && L.reduce((t, l) => t + area(l.pts), 0) > 0 && (!tilted.has(r.r) || convex(L[0].pts)); });
+    const P2 = order.map(n => ({ n: [pos(P, n.x), pos(P, n.y)], r: pt(n) }));
+    const warp = (p, from, to) => { let W = 0, x = 0, y = 0; for (const e of P2) { const d = (p[0] - e[from][0]) ** 2 + (p[1] - e[from][1]) ** 2; if (d < 1e-10) return e[to].slice(); const w = 1 / (d * d); W += w; x += w * (e[to][0] - e[from][0]); y += w * (e[to][1] - e[from][1]); } return [p[0] + x / W, p[1] + y / W]; };
+    const segAt = (w, c) => segs.filter(s => s.w === w).reduce((a, s) => (a && !(c > pos(P, s.a)) ? a : s), null);
+
+    /* Abertura no lugar real: distância contada pela face, a partir do canto. */
+    const opPlace = o => { const w = P.walls.find(e => e.id === o.wall), sp = opSpan(P, o), s = segAt(w, (sp[0] + sp[1]) / 2), a = pt(s.A), b = pt(s.B), L = V2.len(V2.sub(b, a)), u = V2.unit(V2.sub(b, a)), n = s.v ? [u[1], -u[0]] : [-u[1], u[0]];
+      const inner = [1, -1].map(q => { const r = runsOf[s.i].find(e => e.side === q); return r && r.region !== T.outer; }), first = inner[o.side > 0 ? 0 : 1] ? o.side : inner[0] ? 1 : inner[1] ? -1 : o.side;
+      const edge = (nd, d, q) => { const cw = (!s.v === q > 0) === d < 2; return (turn(nd, d, cw) - d + 4) % 4 === (cw ? 1 : 3) ? cornerAt(nd, d, cw) : null; };
+      const off = (nd, d, p0, k) => { const c = edge(nd, d, first) || edge(nd, d, -first); return c ? k * V2.dot(V2.sub(c, p0), u) : 0; };
+      const lo = off(s.A, s.v ? 1 : 0, a, 1), hi = L - off(s.B, s.v ? 3 : 2, b, -1), x = o.ref === s.a && o.dir > 0 ? lo + o.d : o.ref === s.b && o.dir < 0 ? hi - o.d - o.w : sp[0] - pos(P, s.a);
+      return { s, a, u, n, t: s.t, L, lo, hi, x0: x, x1: x + o.w, p: V2.add(a, u, x), q: V2.add(a, u, x + o.w) }; };
+    const solidsG = () => { const by = new Map(), nodes = order.map(n => ({ k: n.k, p: pt(n), arm: {} })), at = {}; nodes.forEach(n => (at[n.k] = n)); let c = 0;
+      P.ops.forEach(o => { const q = opPlace(o); if (!by.has(q.s)) by.set(q.s, []); by.get(q.s).push([Math.max(1e-3, q.x0), Math.min(q.L - 1e-3, q.x1)]); });
+      for (const s of segs) { const f = s.v ? 1 : 0, g = f + 2, a = pt(s.A), u = V2.unit(V2.sub(pt(s.B), a)); let from = at[s.A.k];
+        for (const [x, y] of (by.get(s) || []).sort((e, h) => e[0] - h[0])) { if (y <= x) continue; const m = { k: 'v' + ++c, p: V2.add(a, u, x), arm: {} }, z = { k: 'v' + ++c, p: V2.add(a, u, y), arm: {} }; nodes.push(m, z); from.arm[f] = { to: m, t: s.t }; m.arm[g] = { to: from, t: s.t }; from = z; }
+        const e = at[s.B.k]; from.arm[f] = { to: e, t: s.t }; e.arm[g] = { to: from, t: s.t }; }
+      const thin = q => q.filter((p, i) => { const a = q[(i + q.length - 1) % q.length], b = q[(i + 1) % q.length]; return Math.abs(V2.cross(V2.unit(V2.sub(p, a)), V2.unit(V2.sub(b, p)))) > 1e-6; });
+      return trace(nodes).map(l => thin(l.pts)); };
+    const spanAt = (line, lo, hi) => { const v = P.lines[line].axis === 'x' ? 1 : 0, out = []; segs.forEach(s => { if (s.line !== line) return; const a = pt(s.A), b = pt(s.B), l = Math.max(lo, a[v]), h = Math.min(hi, b[v]); if (l > h) return; [l, h].forEach(c => out.push(a[1 - v] + ((b[1 - v] - a[1 - v]) * (c - a[v])) / (b[v] - a[v]))); }); return out; };
+    return { T, Z, segs: segs.map(s => ({ w: s.w, line: s.line, a: s.a, b: s.b, v: s.v, t: s.t, p: pt(s.A), q: pt(s.B), free: free.has(s) })), tilted, valid, conflicts, missing, maxGap, known, dk, runLen, runEnds, diagPt, loops, opPlace, solids: solidsG, toReal: p => warp(p, 'n', 'r'), toNominal: p => warp(p, 'r', 'n'), spanAt, area };
+  }
+  const inLoop = (q, x, y) => { let c = false; q.forEach((a, i) => { const b = q[(i + 1) % q.length]; if (a[1] > y !== b[1] > y && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) c = !c; }); return c; };
+  /* Topologia com áreas, centros e contornos reais quando há parede inclinada. */
+  function topology(P) {
+    const T = topo0(P), G = geo(P); if (!G) return T;
+    const L = r => G.loops.filter(l => l.region === r);
+    T.rooms.forEach(r => { const q = L(r.r); if (!q.length) return; const big = q.reduce((a, b) => (G.area(b.pts) > G.area(a.pts) ? b : a)).pts, xs = big.map(p => p[0]), ys = big.map(p => p[1]); r.area = q.reduce((t, l) => t + G.area(l.pts), 0);
+      [r.cx, r.cy] = G.tilted.has(r.r) ? centroid(big) : G.toReal([r.cx, r.cy]); r.bb = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; });
+    T.regionAt = (x, y) => { const r = T.rooms.find(r => L(r.r).reduce((c, l) => c !== inLoop(l.pts, x, y), false)); return r ? r.r : T.outer; };
+    return T;
+  }
+  /* Para a tela: eixo e ângulo de cada lado medido, trechos reais e conversão de toques. */
+  function view(P) { const G = geo(P); return G && { segs: G.segs, runEnds: G.runEnds, toNominal: G.toNominal, op: G.opPlace }; }
+  const tiltState = P => { const Z = tiltScope(P, topo0(P)); return { on: Z.on.length, off: Z.off }; };
 
   /* ---------- Portas, janelas e vãos ---------- */
   function crossings(P, w) {
@@ -489,10 +658,15 @@
   }
   /* Lista os dois cantos de onde a abertura pode ser medida. */
   function opRefs(P, o) {
-    const w = P.walls.find(e => e.id === o.wall), [lo, hi] = opSpan(P, o), [a, b] = neighbors(P, w, lo, hi);
+    const w = P.walls.find(e => e.id === o.wall), [lo, hi] = opSpan(P, o), [a, b] = neighbors(P, w, lo, hi), G = geo(P);
+    if (G) { const q = G.opPlace(o); return [{ ref: a, dir: 1, d: q.x0 - q.lo }, { ref: b, dir: -1, d: q.hi - q.x1 }]; }
     return [{ ref: a, dir: 1, d: lo - faceOf(P, w, a, 1) }, { ref: b, dir: -1, d: faceOf(P, w, b, -1) - hi }];
   }
   function opFits(P, o) {
+    /* Distância grande demais cairia no cômodo vizinho: o canto de referência tem de ser um dos dois do trecho. */
+    const w0 = P.walls.find(e => e.id === o.wall), sp = opSpan(P, o); if (!neighbors(P, w0, sp[0], sp[1]).includes(o.ref)) return false;
+    const G = geo(P);
+    if (G) { const q = G.opPlace(o); return q.x0 >= q.lo - 1e-3 && q.x1 <= q.hi + 1e-3 && !P.ops.some(e => { if (e.id === o.id || e.wall !== o.wall) return false; const z = G.opPlace(e); return z.s === q.s && z.x0 < q.x1 - 1e-4 && z.x1 > q.x0 + 1e-4; }); }
     const w = P.walls.find(e => e.id === o.wall), [lo, hi] = opSpan(P, o), [a, b] = neighbors(P, w, lo, hi);
     if (lo < faceOf(P, w, a, 1) - 1e-4 || hi > faceOf(P, w, b, -1) + 1e-4) return false;
     return !P.ops.some(e => { if (e.id === o.id || e.wall !== o.wall) return false; const s = opSpan(P, e); return s[0] < hi - 1e-4 && s[1] > lo + 1e-4; });
@@ -534,28 +708,33 @@
     const T = (u, v) => { if (s.flip) v = V - v; return [[u, v], [V - v, u], [U - u, V - v], [v, U - u]][s.rot]; };
     return { W: s.rot % 2 ? V : U, H: s.rot % 2 ? U : V, lines: L.map(l => [...T(l[0], l[1]), ...T(l[2], l[3])]), circles: O.map(c => [...T(c[0], c[1]), c[2]]), arrow: A.map(a => T(a[0], a[1])) };
   }
-  const faceAt = (P, line, side) => pos(P, line) + (side * P.lines[line].t) / 2;
+  /* Face de uma linha de parede. Inclinada: o ponto que mais avança para o lado pedido, dentro da faixa [lo, hi]. */
+  const faceAt = (P, line, side, lo = -1e9, hi = 1e9) => { const G = geo(P), v = G && G.spanAt(line, lo, hi); return (v && v.length ? (side > 0 ? Math.max(...v) : Math.min(...v)) : pos(P, line)) + (side * P.lines[line].t) / 2; };
   function stairPlace(P, s) {
-    const g = stairShape(s), o = (r, z) => { const f = faceAt(P, r.line, r.side); return r.side > 0 ? f + r.d : f - r.d - z; }, x = o(s.x, g.W), y = o(s.y, g.H);
+    const g = stairShape(s), o = (r, z, lo, hi) => { const f = faceAt(P, r.line, r.side, lo, hi); return r.side > 0 ? f + r.d : f - r.d - z; };
+    let x = o(s.x, g.W), y = o(s.y, g.H); if (geo(P)) for (let i = 0; i < 6; i++) { x = o(s.x, g.W, y, y + g.H); y = o(s.y, g.H, x, x + g.W); }
     return { x0: x, y0: y, x1: x + g.W, y1: y + g.H, lines: g.lines.map(l => [l[0] + x, l[1] + y, l[2] + x, l[3] + y]), circles: g.circles.map(c => [c[0] + x, c[1] + y, c[2]]), arrow: g.arrow.map(a => [a[0] + x, a[1] + y]) };
   }
   /* Paredes mais próximas em volta de um ponto: [esquerda, direita] e [cima, baixo]. */
   function wallsAround(P, x, y) {
+    const G = geo(P); if (G) { const f = (v, c, t) => [1, -1].map(side => { let b = null; for (const s of G.segs) { const i = v ? 1 : 0; if (s.v !== v || s.p[i] > t || s.q[i] < t) continue; const at = s.p[1 - i] + ((s.q[1 - i] - s.p[1 - i]) * (t - s.p[i])) / (s.q[i] - s.p[i]), d = side * (c - at); if (d > 0 && (!b || d < b.d)) b = { d, line: s.line }; } return b && { line: b.line, side }; }); return { x: f(true, x, y), y: f(false, y, x) }; }
     const f = (axis, c, t) => [1, -1].map(side => { let b = null; for (const w of P.walls) { const l = P.lines[w.line]; if (l.axis !== axis || pos(P, w.a) > t || pos(P, w.b) < t) continue; const d = side * (c - l.pos); if (d > 0 && (!b || d < b.d)) b = { d, line: w.line }; } return b && { line: b.line, side }; });
     return { x: f('x', x, y), y: f('y', y, x) };
   }
   function stairRefs(P, s) {
-    const b = stairPlace(P, s), W = wallsAround(P, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2), d = (r, lo, hi) => r && { ...r, d: r.side > 0 ? lo - faceAt(P, r.line, 1) : faceAt(P, r.line, -1) - hi };
-    return { x: W.x.map(r => d(r, b.x0, b.x1)), y: W.y.map(r => d(r, b.y0, b.y1)) };
+    const b = stairPlace(P, s), W = wallsAround(P, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2), d = (r, lo, hi, a, z) => r && { ...r, d: r.side > 0 ? lo - faceAt(P, r.line, 1, a, z) : faceAt(P, r.line, -1, a, z) - hi };
+    return { x: W.x.map(r => d(r, b.x0, b.x1, b.y0, b.y1)), y: W.y.map(r => d(r, b.y0, b.y1, b.x0, b.x1)) };
   }
   function stairFits(P, s) {
-    const b = stairPlace(P, s), e = 2e-3;
+    const b = stairPlace(P, s), e = 2e-3, G = geo(P);
+    if (G) { const R = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]], span = (Q, u) => { const v = Q.map(p => V2.dot(p, u)); return [Math.min(...v), Math.max(...v)]; };
+      return !G.segs.some(s => { const u = V2.unit(V2.sub(s.q, s.p)), m = [-u[1] * s.t / 2, u[0] * s.t / 2], Q = [V2.add(s.p, m), V2.add(s.q, m), V2.add(s.q, m, -1), V2.add(s.p, m, -1)]; return [[1, 0], [0, 1], u, [-u[1], u[0]]].every(k => { const A = span(R, k), B = span(Q, k); return A[0] < B[1] - e && B[0] < A[1] - e; }); }); }
     return !P.walls.some(w => { const l = P.lines[w.line], h = l.t / 2, u = [faceOf(P, w, w.a, -1), faceOf(P, w, w.b, 1)], c = [l.pos - h, l.pos + h], [X, Y] = l.axis === 'x' ? [c, u] : [u, c]; return X[0] < b.x1 - e && X[1] > b.x0 + e && Y[0] < b.y1 - e && Y[1] > b.y0 + e; });
   }
   /* Escada nova perto do toque: encosta nas paredes mais próximas e tenta as quatro direções. */
   function draftStair(P, type, x, y, h) {
-    const W = wallsAround(P, x, y), near = (r, c) => { const [a, b] = r; if (!a || !b) return a || b; return c - faceAt(P, a.line, 1) <= faceAt(P, b.line, -1) - c ? a : b; };
-    const rx = near(W.x, x), ry = near(W.y, y); if (!rx || !ry) return null;
+    const W = wallsAround(P, x, y), near = (r, c, t) => { const [a, b] = r; if (!a || !b) return a || b; return c - faceAt(P, a.line, 1, t, t) <= faceAt(P, b.line, -1, t, t) - c ? a : b; };
+    const rx = near(W.x, x, y), ry = near(W.y, y, x); if (!rx || !ry) return null;
     const s = { ...newStair(type, h), x: { ...rx, d: 0 }, y: { ...ry, d: 0 } };
     for (let r = 0; r < 4; r++) { const q = { ...s, rot: r }; if (stairFits(P, q)) return q; }
     return s;
@@ -661,6 +840,7 @@
 
   /* ---------- Contorno real das paredes (união, já com os vãos recortados) ---------- */
   function solids(P) {
+    const G = geo(P); if (G) return G.solids();
     const rect = (w, s, e) => { const l = P.lines[w.line], h = l.t / 2; return l.axis === 'x' ? [l.pos - h, s, l.pos + h, e] : [s, l.pos - h, e, l.pos + h]; };
     const add = P.walls.map(w => rect(w, faceOf(P, w, w.a, -1), faceOf(P, w, w.b, 1)));
     const cut = P.ops.map(o => { const w = P.walls.find(e => e.id === o.wall), s = opSpan(P, o); return rect(w, s[0], s[1]); });
@@ -702,6 +882,7 @@
 
   /* Geometria da folha: dobradiça na face da parede, direção do vão e da abertura. */
   function doorGeom(P, o) {
+    const G = geo(P); if (G) { const q = G.opPlace(o), k = o.hinge ? -1 : 1; return { h: V2.add(o.hinge ? q.q : q.p, q.n, (o.side * q.t) / 2), u: [q.u[0] * k, q.u[1] * k], n: [q.n[0] * o.side, q.n[1] * o.side], w: o.w }; }
     const w = P.walls.find(e => e.id === o.wall), l = P.lines[w.line], [lo, hi] = opSpan(P, o), c = l.pos + (o.side * l.t) / 2;
     const s = o.hinge ? hi : lo, u = o.hinge ? -1 : 1;
     return l.axis === 'x' ? { h: [c, s], u: [0, u], n: [o.side, 0], w: o.w } : { h: [s, c], u: [u, 0], n: [0, o.side], w: o.w };
@@ -713,14 +894,16 @@
   /* Cotas da planta: internas por cômodo (sem repetir) e totais externas. */
   function dimensions(P, T) {
     const out = [];
-    const seen = new Set();
+    const seen = new Set(), G = geo(P), len = {};
     for (const r of T.runs) {
       if (!r.sp && !r.sq) continue;
       const ext = r.region === T.outer, k = [r.region, r.p, r.q].join('|');
+      if (G) { const [p, q] = G.runEnds(r), L = V2.len(V2.sub(q, p)), u = V2.unit(V2.sub(q, p)), h = r.axis === 'x', n = h ? [-u[1] * r.side, u[0] * r.side] : [u[1] * r.side, -u[0] * r.side];
+        if ((len[k] = len[k] || []).some(e => Math.abs(e - L) < 0.005)) continue; len[k].push(L); out.push({ e1: p, e2: q, n, off: ext ? 0.8 : 0.5, len: L, ext }); continue; }
       if (seen.has(k)) continue; seen.add(k);
       const a = pos(P, r.p) - half(P, r.sp, r.p), b = pos(P, r.q) + half(P, r.sq, r.q);
       const l = P.lines[r.line], face = l.pos + (r.side * l.t) / 2;
-      out.push({ axis: r.axis, a, b, face, at: face + r.side * (ext ? 0.8 : 0.5), ext });
+      const h = r.axis === 'x'; out.push({ e1: h ? [a, face] : [face, a], e2: h ? [b, face] : [face, b], n: h ? [0, r.side] : [r.side, 0], off: ext ? 0.8 : 0.5, len: b - a, ext });
     }
     return out;
   }
@@ -754,7 +937,7 @@
     g(0, 'TABLE', 2, 'STYLE', 70, 1, 0, 'STYLE', 2, 'STANDARD', 70, 0, 40, 0, 41, 1, 50, 0, 71, 0, 42, D(H), 3, 'arial.ttf', 4, '', 0, 'ENDTAB');
     g(0, 'TABLE', 2, 'DIMSTYLE', 70, 1, 0, 'DIMSTYLE', 2, 'STANDARD', 70, 0, 40, 1, 41, D(H * 0.7), 42, D(H * 0.6), 44, D(H * 0.6), 140, D(H), 142, D(H * 0.5), 147, D(H * 0.4), 73, 0, 74, 0, 77, 1, 0, 'ENDTAB', 0, 'ENDSEC');
 
-    const dims = dimensions(P, T), pName = q => 'PORTA_' + Math.round(q.w * 100), jName = q => { const w = P.walls.find(e => e.id === q.wall); return 'JANELA_' + Math.round(q.w * 100) + 'X' + Math.round(P.lines[w.line].t * 100); };
+    const RG = geo(P), dims = dimensions(P, T), pName = q => 'PORTA_' + Math.round(q.w * 100), jName = q => { const w = P.walls.find(e => e.id === q.wall); return 'JANELA_' + Math.round(q.w * 100) + 'X' + Math.round(P.lines[w.line].t * 100); };
     g(0, 'SECTION', 2, 'BLOCKS');
     const block = (nm, ly, fl, fn) => { g(0, 'BLOCK', 8, ly, 2, nm, 70, fl, 10, 0, 20, 0, 30, 0, 3, nm, 1, ''); fn(); g(0, 'ENDBLK', 8, ly); };
     const done = new Set();
@@ -772,36 +955,38 @@
         }
       });
     });
+    /* rot em graus no sentido do DXF, entre -90 (exclusive) e 90; up = lado de cima do texto. */
     const dimPts = d => {
-      const h = d.axis === 'x', P2 = (s, c) => (h ? [s, c] : [c, s]);
-      return { h, e1: P2(d.a, d.face), e2: P2(d.b, d.face), l1: P2(d.a, d.at), l2: P2(d.b, d.at) };
+      const u = V2.unit(V2.sub(d.e2, d.e1)); let rot = +((Math.atan2(-u[1], u[0]) * 180) / Math.PI).toFixed(6); if (rot <= -90) rot += 180; if (rot > 90) rot -= 180;
+      const t = (rot * Math.PI) / 180, l1 = V2.add(d.e1, d.n, d.off), l2 = V2.add(d.e2, d.n, d.off);
+      return { e1: d.e1, e2: d.e2, l1, l2, rot: rot === 0 ? 0 : rot, m: V2.add([(l1[0] + l2[0]) / 2, (l1[1] + l2[1]) / 2], [-Math.sin(t), -Math.cos(t)], H * 0.9), flat: Math.abs(rot % 90) < 1e-3 };
     };
     dims.forEach((d, i) => {
-      const q = dimPts(d), s = Math.sign(d.at - d.face), k = H * 0.6, ly = 'ARQ-COTA';
-      const w = (p, dx, dy) => [X(p[0] + dx), Y(p[1] + dy)], ext = (e, l) => line(ly, ...w(e, q.h ? 0 : s * k, q.h ? s * k : 0), ...w(l, q.h ? 0 : s * k, q.h ? s * k : 0));
+      const q = dimPts(d), k = H * 0.6, ly = 'ARQ-COTA';
+      const w = (p, dx, dy) => [X(p[0] + dx), Y(p[1] + dy)], ext = (e, l) => line(ly, ...w(e, d.n[0] * k, d.n[1] * k), ...w(l, d.n[0] * k, d.n[1] * k));
       block('*D' + (i + 1), ly, 1, () => {
         line(ly, ...w(q.l1, 0, 0), ...w(q.l2, 0, 0)); ext(q.e1, q.l1); ext(q.e2, q.l2);
         [q.l1, q.l2].forEach(p => line(ly, ...w(p, -H / 2, H / 2), ...w(p, H / 2, -H / 2)));
-        const m = [(q.l1[0] + q.l2[0]) / 2 - (q.h ? 0 : H * 0.9), (q.l1[1] + q.l2[1]) / 2 - (q.h ? H * 0.9 : 0)];
-        text(ly, X(m[0]), Y(m[1]), H, P.unit === 'm' ? fmt(d.b - d.a) : String(Math.round((d.b - d.a) * K)), q.h ? 0 : 90);
+        text(ly, X(q.m[0]), Y(q.m[1]), H, P.unit === 'm' ? fmt(d.len) : String(Math.round(d.len * K)), q.rot);
       });
     });
     g(0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES');
     solids(P).forEach(l => poly('ARQ-PAREDE', l.map(p => [X(p[0]), Y(p[1])])));
     P.ops.forEach(q => {
-      const w = P.walls.find(e => e.id === q.wall), l = P.lines[w.line], [lo, hi] = opSpan(P, q), mid = (lo + hi) / 2, v = l.axis === 'x';
+      const w = P.walls.find(e => e.id === q.wall), l = P.lines[w.line], [lo, hi] = opSpan(P, q), mid = (lo + hi) / 2, v = l.axis === 'x', R = RG && RG.opPlace(q), deg = a => { const r = +((Math.atan2(-a[1], a[0]) * 180) / Math.PI).toFixed(6); return r <= -90 ? r + 180 : r > 90 ? r - 180 : r; };
       const off = l.t / 2 + H * 1.2, side = q.kind === "door" ? -q.side : outSide(w, q), c = l.pos + side * off;
       const ly = q.kind === 'window' ? 'ARQ-JANELA' : 'ARQ-PORTA';
       if (q.kind === 'door') {
         const G = doorGeom(P, q), u = [G.u[0], -G.u[1]], m = [G.n[0], -G.n[1]], rot = (Math.atan2(u[1], u[0]) * 180) / Math.PI;
         g(0, 'INSERT', 8, ly, 2, pName(q), 10, X(G.h[0]), 20, Y(G.h[1]), 30, 0, 41, 1, 42, u[0] * m[1] - u[1] * m[0] > 0 ? 1 : -1, 43, 1, 50, n(rot));
-      } else if (q.kind === 'window') g(0, 'INSERT', 8, ly, 2, jName(q), 10, X(v ? l.pos : lo), 20, Y(v ? hi : l.pos), 30, 0, 50, v ? 90 : 0);
-      text(ly, X(v ? c : mid), Y(v ? mid : c), H * 0.8, names[q.id], v ? 90 : 0);
+      } else if (R && q.kind === 'window') { const f = v ? R.q : R.p, u = v ? [-R.u[0], -R.u[1]] : R.u; g(0, 'INSERT', 8, ly, 2, jName(q), 10, X(f[0]), 20, Y(f[1]), 30, 0, 50, n((Math.atan2(-u[1], u[0]) * 180) / Math.PI)); }
+      else if (q.kind === 'window') g(0, 'INSERT', 8, ly, 2, jName(q), 10, X(v ? l.pos : lo), 20, Y(v ? hi : l.pos), 30, 0, 50, v ? 90 : 0);
+      if (R) { const z = V2.add(V2.add(R.p, R.u, q.w / 2), R.n, side * off); text(ly, X(z[0]), Y(z[1]), H * 0.8, names[q.id], n(deg(R.u))); } else text(ly, X(v ? c : mid), Y(v ? mid : c), H * 0.8, names[q.id], v ? 90 : 0);
     });
     dims.forEach((d, i) => {
-      const q = dimPts(d), m = [(q.l1[0] + q.l2[0]) / 2 - (q.h ? 0 : H * 0.9), (q.l1[1] + q.l2[1]) / 2 - (q.h ? H * 0.9 : 0)];
-      g(0, 'DIMENSION', 8, 'ARQ-COTA', 2, '*D' + (i + 1), 10, X(q.l2[0]), 20, Y(q.l2[1]), 30, 0, 11, X(m[0]), 21, Y(m[1]), 31, 0, 70, 0, 3, 'STANDARD',
-        13, X(q.e1[0]), 23, Y(q.e1[1]), 33, 0, 14, X(q.e2[0]), 24, Y(q.e2[1]), 34, 0, 50, q.h ? 0 : 90);
+      const q = dimPts(d), m = q.m;
+      g(0, 'DIMENSION', 8, 'ARQ-COTA', 2, '*D' + (i + 1), 10, X(q.l2[0]), 20, Y(q.l2[1]), 30, 0, 11, X(m[0]), 21, Y(m[1]), 31, 0, 70, q.flat ? 0 : 1, 3, 'STANDARD',
+        13, X(q.e1[0]), 23, Y(q.e1[1]), 33, 0, 14, X(q.e2[0]), 24, Y(q.e2[1]), 34, 0, ...(q.flat ? [50, q.rot] : []));
     });
     const arrow = (ly, pts, dx = 0) => { for (let i = 1; i < pts.length; i++) line(ly, X(pts[i - 1][0] + dx), Y(pts[i - 1][1]), X(pts[i][0] + dx), Y(pts[i][1]));
       const [a, b] = pts.slice(-2), t = Math.atan2(b[1] - a[1], b[0] - a[0]); for (const q of [2.6, -2.6]) line(ly, X(b[0] + dx), Y(b[1]), X(b[0] + dx + H * 1.2 * Math.cos(t + q)), Y(b[1] + H * 1.2 * Math.sin(t + q))); };
@@ -838,7 +1023,8 @@
     if (sq.length) { ty += H; row('DIAGONAIS MEDIDAS EM CAMPO (DESCENDO E SUBINDO PARA A DIREITA)');
       sq.forEach(e => { const i = T.rooms.findIndex(r => r.r === e.r), v = e.d.map(d => (d && d.val != null ? fmt(d.val) : '-'));
         row(((labels[e.r] || {}).name || 'Cômodo ' + (i + 1)) + ':  ' + v.join(' e ')); }); }
-    const tilts = P.tilts || [];
+    const tilts = A.tiltOff, bent = (P.tilts || []).length - tilts.length;
+    if (bent) { ty += H; row('CÔMODOS COM PAREDE INCLINADA: FORMATO DEFINIDO PELOS LADOS E DIAGONAIS MEDIDOS'); }
     tilts.forEach(t => { const l = P.lines[t.line], v = l.axis === 'x', a = pos(P, t.a), b = pos(P, t.b); line('ARQ-PENDENCIA', X(v ? l.pos : a), Y(v ? a : l.pos), X(v ? l.pos : b), Y(v ? b : l.pos)); });
     if (!A.done || tilts.length) { ty += H; row('ATENÇÃO: LEVANTAMENTO COM PENDÊNCIAS', 1.2, 'ARQ-PENDENCIA');
       if (A.missing.length) row(A.missing.length + ' medida(s) estimada(s) pelo croqui', 1, 'ARQ-PENDENCIA');
@@ -873,5 +1059,5 @@
   }
 
   return { newProject, clone, topology, analyze, setMeasure, removeMeasure, setThickness, addStroke, eraseSegment, addOpening, opSpan, opRefs, opFits, opNames,
-    roomLabels, centroid, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, toggleTilt, STAIR, draftStair, stairPlace, stairRefs, stairFits, stairInfo, stairK, saveStair, removeStair, SIDES, draftRoof, roofPreset, roofGeom, roof3D, roofsCross, saveRoof, removeRoof, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
+    roomLabels, centroid, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, toggleTilt, tiltState, view, geo, STAIR, draftStair, stairPlace, stairRefs, stairFits, stairInfo, stairK, saveStair, removeStair, SIDES, draftRoof, roofPreset, roofGeom, roof3D, roofsCross, saveRoof, removeRoof, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
 });
