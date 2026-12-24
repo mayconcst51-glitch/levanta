@@ -351,12 +351,13 @@
     for (const m of P.meas) { if (m.p === from) m.p = to; if (m.q === from) m.q = to; }
     for (const o of P.ops) if (o.ref === from) o.ref = to;
     for (const m of P.diags || []) for (const c of [m.a, m.b]) { if (c.x === from) c.x = to; if (c.y === from) c.y = to; }
+    for (const t of P.tilts || []) for (const k of ['line', 'a', 'b']) if (t[k] === from) t[k] = to;
     delete P.lines[from];
   }
 
   function addStroke(P0, pts, snap) {
     const S = strokeToSegs(pts, snap);
-    if (S.diag) return { ok: false, msg: 'Esta versão desenha paredes a 90°. Risque na horizontal ou na vertical.' };
+    if (S.diag) return { ok: false, msg: 'As paredes são desenhadas a 90°: risque reto e marque a parede em “Inclinada”. Para medir a diagonal, toque no nome do cômodo.' };
     if (!S.segs.length) return { ok: false };
     const P = clone(P0), abs = P.ops.map(o => opSpan(P, o)), G = S.segs, n = G.length;
     const mk = (axis, c) => { const id = nid(P, 'l'); P.lines[id] = { axis, pos: c, t: P.tDef }; return id; };
@@ -423,6 +424,7 @@
       return (!m.sp || hasWall(P, m.p)) && (!m.sq || hasWall(P, m.q));
     });
     if (P.diags) P.diags = P.diags.filter(m => [m.a.x, m.a.y, m.b.x, m.b.y].every(id => P.lines[id]));
+    if (P.tilts) P.tilts = P.tilts.filter(t => P.lines[t.line] && P.lines[t.a] && P.lines[t.b] && P.walls.some(w => w.line === t.line && pos(P, w.a) <= pos(P, t.a) + EPS && pos(P, w.b) >= pos(P, t.b) - EPS));
     P.ops = P.ops.filter((o, i) => {
       const sp = abs && abs[i];
       let w = P.walls.find(e => e.id === o.wall);
@@ -447,6 +449,16 @@
     if (cr[i] !== w.b) P.walls.push({ id: nid(P, 'w'), line: w.line, a: cr[i], b: w.b });
     tidy(P, abs);
     return P;
+  }
+
+  /* ---------- Paredes inclinadas na obra ----------
+     Só uma marca no trecho { line, a, b }: o desenho e as contas continuam a 90°. */
+  function toggleTilt(P0, wallId, c) {
+    const P = clone(P0), w = P.walls.find(e => e.id === wallId), [a, b] = neighbors(P, w, c, c);
+    const on = (P.tilts || []).filter(t => t.line === w.line && pos(P, t.a) <= c && c <= pos(P, t.b));
+    P.tilts = (P.tilts || []).filter(t => !on.includes(t));
+    if (!on.length) P.tilts.push({ id: nid(P, 'i'), line: w.line, a, b });
+    return { P, on: !on.length };
   }
 
   /* ---------- Portas, janelas e vãos ---------- */
@@ -671,11 +683,14 @@
     if (sq.length) { ty += H; row('DIAGONAIS MEDIDAS EM CAMPO (DESCENDO E SUBINDO PARA A DIREITA)');
       sq.forEach(e => { const i = T.rooms.findIndex(r => r.r === e.r), v = e.d.map(d => (d && d.val != null ? fmt(d.val) : '-'));
         row(((labels[e.r] || {}).name || 'Cômodo ' + (i + 1)) + ':  ' + v.join(' e ')); }); }
-    if (!A.done) { ty += H; row('ATENÇÃO: LEVANTAMENTO COM PENDÊNCIAS', 1.2, 'ARQ-PENDENCIA');
+    const tilts = P.tilts || [];
+    tilts.forEach(t => { const l = P.lines[t.line], v = l.axis === 'x', a = pos(P, t.a), b = pos(P, t.b); line('ARQ-PENDENCIA', X(v ? l.pos : a), Y(v ? a : l.pos), X(v ? l.pos : b), Y(v ? b : l.pos)); });
+    if (!A.done || tilts.length) { ty += H; row('ATENÇÃO: LEVANTAMENTO COM PENDÊNCIAS', 1.2, 'ARQ-PENDENCIA');
       if (A.missing.length) row(A.missing.length + ' medida(s) estimada(s) pelo croqui', 1, 'ARQ-PENDENCIA');
       if (A.conflicts.length) row(A.conflicts.length + ' conferência(s) que não fecham', 1, 'ARQ-PENDENCIA');
       if (A.opsPending.length) row(A.opsPending.length + ' abertura(s) sem posição confirmada', 1, 'ARQ-PENDENCIA');
       A.skew.forEach(e => { const i = T.rooms.findIndex(r => r.r === e.r); row(((labels[e.r] || {}).name || 'Cômodo ' + (i + 1)) + ': ' + ({ skew: 'fora de esquadro, diagonais com ' + fmt(Math.abs(e.gap)) + ' m de diferença', off1: 'uma diagonal não bate com os lados (' + fmt(Math.abs(e.gap)) + ' m)', sides: 'diagonais iguais, mas não batem com os lados (' + fmt(Math.abs(e.gap)) + ' m)' }[e.state]) + ' - desenhado a 90 graus', 1, 'ARQ-PENDENCIA'); });
+      if (tilts.length) row(tilts.length + ' parede(s) inclinada(s) na obra, com linha de eixo nesta cor - desenhada(s) a 90 graus', 1, 'ARQ-PENDENCIA');
       if (A.loose) row('Paredes sem ligação com o restante', 1, 'ARQ-PENDENCIA'); }
     g(0, 'ENDSEC', 0, 'EOF');
     return o.join('\r\n') + '\r\n';
@@ -702,5 +717,5 @@
   }
 
   return { newProject, clone, topology, analyze, setMeasure, removeMeasure, setThickness, addStroke, eraseSegment, addOpening, opSpan, opRefs, opFits, opNames,
-    roomLabels, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
+    roomLabels, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, toggleTilt, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
 });

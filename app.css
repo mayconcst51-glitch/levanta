@@ -26,7 +26,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 .btn.sec{background:#fff;color:var(--ink);border:1px solid var(--line)}
 .btn.del{background:#fff;color:var(--bad);border:1px solid var(--bad)}
 .tools{display:flex;background:#fff;border-top:1px solid var(--line);padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
-.tools button{flex:1;min-width:0;height:60px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:13px;color:var(--mute);border-radius:10px}
+.tools button{flex:1;min-width:0;height:60px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:0;font-size:12px;color:var(--mute);border-radius:10px}
 .tools button[aria-pressed=true]{background:var(--brand);color:#fff}
 #scrim{position:fixed;inset:0;background:rgba(8,24,20,.4)}
 #scrim.clear{background:transparent}

@@ -6,7 +6,7 @@
   const I = { back: ic('<path d="M15 5l-7 7 7 7"/>'), undo: ic('<path d="M8 5L4 9l4 4"/><path d="M4 9h10a6 6 0 010 12h-3"/>'), redo: ic('<path d="M16 5l4 4-4 4"/><path d="M20 9H10a6 6 0 000 12h3"/>'),
     x: ic('<path d="M6 6l12 12M18 6L6 18"/>'), fit: ic('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'), del: ic('<path d="M9 6h11v12H9l-6-6z"/><path d="M12 10l4 4M16 10l-4 4"/>'),
     draw: ic('<path d="M4 20l1-5L16 4l4 4L9 19z"/>'), pan: ic('<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>'),
-    door: ic('<path d="M4 20V5M4 5a15 15 0 0115 15M2 20h20"/>'), window: ic('<path d="M3 8h18v8H3zM3 12h18"/>'), gap: ic('<path d="M3 8h5v8H3M21 8h-5v8h5"/>'), erase: ic('<path d="M5 14L14 5l6 6-8 8H8z"/><path d="M10 9l6 6"/>') };
+    door: ic('<path d="M4 20V5M4 5a15 15 0 0115 15M2 20h20"/>'), window: ic('<path d="M3 8h18v8H3zM3 12h18"/>'), gap: ic('<path d="M3 8h5v8H3M21 8h-5v8h5"/>'), tilt: ic('<path d="M5 21L14 3M10 21L19 3M3 21h18"/>'), erase: ic('<path d="M5 14L14 5l6 6-8 8H8z"/><path d="M10 9l6 6"/>') };
   const COL = { ink: '#10231f', mute: '#5a6b66', go: '#0a7a5c', warn: '#9a4a00', bad: '#b3192b', win: '#0b5cad' };
 
   let P = null, T, A, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], stroke = null, focus = null, walk = false;
@@ -75,6 +75,7 @@
     g.beginPath(); for (let x = Math.ceil(wx(0) / st) * st; sx(x) < CW; x += st) { g.moveTo(sx(x), 0); g.lineTo(sx(x), CH); } for (let y = Math.ceil(wy(0) / st) * st; sy(y) < CH; y += st) { g.moveTo(0, sy(y)); g.lineTo(CW, sy(y)); } g.stroke();
     if (P.walls.length) {
       g.fillStyle = COL.ink; g.beginPath(); C.solids(P).forEach(l => { l.forEach((p, i) => (i ? g.lineTo(sx(p[0]), sy(p[1])) : g.moveTo(sx(p[0]), sy(p[1])))); g.closePath(); }); g.fill('evenodd');
+      g.strokeStyle = '#ffa64d'; g.lineWidth = 3; g.setLineDash([9, 6]); (P.tilts || []).forEach(t => { const l = P.lines[t.line], v = l.axis === 'x', a = P.lines[t.a].pos, b = P.lines[t.b].pos; g.beginPath(); g.moveTo(sx(v ? l.pos : a), sy(v ? a : l.pos)); g.lineTo(sx(v ? l.pos : b), sy(v ? b : l.pos)); g.stroke(); }); g.setLineDash([]);
       const names = C.opNames(P);
       P.ops.forEach(o => {
         const w = P.walls.find(e => e.id === o.wall), l = P.lines[w.line], [lo, hi] = C.opSpan(P, o), v = l.axis === 'x', h = l.t / 2, col = !o.ok ? COL.warn : o.kind === 'window' ? COL.win : COL.go;
@@ -107,7 +108,7 @@
     if (stroke) { g.strokeStyle = COL.go; g.lineWidth = 5; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); stroke.forEach((p, i) => (i ? g.lineTo(sx(p.x), sy(p.y)) : g.moveTo(sx(p.x), sy(p.y)))); g.stroke(); }
     $('#hint').textContent = HINT();
   }
-  const HINT = () => (!P.walls.length ? 'Risque o contorno da casa com o dedo, em traços retos.' : { draw: 'Risque as paredes. Dois dedos movem e ampliam.', pan: '', door: 'Toque na parede onde fica a porta.', window: 'Toque na parede onde fica a janela.', gap: 'Toque na parede onde fica o vão.', erase: 'Toque no trecho que quer apagar.' }[tool]);
+  const HINT = () => (!P.walls.length ? 'Risque o contorno da casa com o dedo, em traços retos.' : { draw: 'Risque as paredes. Dois dedos movem e ampliam.', pan: '', door: 'Toque na parede onde fica a porta.', window: 'Toque na parede onde fica a janela.', gap: 'Toque na parede onde fica o vão.', tilt: 'Toque na parede que é inclinada na obra.', erase: 'Toque no trecho que quer apagar.' }[tool]);
 
   function paintStatus() {
     const s = $('#status'), n = A.missing.length, m = A.opsPending.length; let c = '', t, sub = '', b = '';
@@ -117,6 +118,7 @@
     else if (A.loose) { c = 'warn'; t = 'Há paredes soltas'; sub = 'Ligue-as ao restante da planta com um risco.'; }
     else if (A.skew.length) { c = 'warn'; t = A.skew.length === 1 ? 'Conferir esquadro: ' + esc(roomName(A.skew[0].r)) : `Conferir esquadro de ${A.skew.length} cômodos`; sub = 'As diagonais não batem.'; b = 'Ver'; }
     else { c = 'ok'; t = 'Medidas completas'; if (toSquare()) b = 'Medir diagonal'; sub = A.maxGap > 0.0005 ? `Maior diferença entre medidas: ${gap(A.maxGap)}` : 'Meça mais um lado para conferir.'; }
+    const tl = (P.tilts || []).length; if (tl) sub = plural(tl, 'parede marcada como inclinada', 'paredes marcadas como inclinadas') + (c === 'ok' ? '.' : sub ? '. ' + sub : '.');
     s.className = 'status ' + c; s.innerHTML = `<button class="txt" id="sList">${t}${sub ? `<small>${sub}</small>` : ''}</button>${b ? `<button class="btn" id="sGo">${b}</button>` : ''}`;
     $('#sList').onclick = listSheet; if (b) $('#sGo').onclick = () => (A.conflicts.length ? listSheet() : A.missing.length || A.opsPending.length ? next() : A.skew.length ? squareSheet(A.skew[0].r) : diagSheet(toSquare().r));
   }
@@ -125,7 +127,7 @@
   const toSquare = () => A.square.find(o => o.d.some(d => d && d.val == null));
   function next() { walk = true; if (A.missing.length) return measureSheet(A.missing[0]); if (A.opsPending.length) return opSheet(A.opsPending[0].id); walk = false; closeSheet(); fit(); draw(); if (A.done) toast('Medidas completas. Agora confira o esquadro pelas diagonais.'); }
 
-  function tools() { const D = [['draw', 'Riscar'], ['pan', 'Mover'], ['door', 'Porta'], ['window', 'Janela'], ['gap', 'Vão'], ['erase', 'Apagar']];
+  function tools() { const D = [['draw', 'Riscar'], ['pan', 'Mover'], ['door', 'Porta'], ['window', 'Janela'], ['gap', 'Vão'], ['tilt', 'Inclinada'], ['erase', 'Apagar']];
     $('#tools').innerHTML = D.map(([k, n]) => `<button data-t="${k}" aria-pressed="${tool === k}">${I[k]}${n}</button>`).join('');
     document.querySelectorAll('#tools button').forEach(b => (b.onclick = () => { tool = b.dataset.t; tools(); draw(); })); }
 
@@ -150,6 +152,7 @@
   function tap(p) {
     const f = t => hits.slice().reverse().find(h => h.t === t && Math.abs(p.x - h.x) <= h.w / 2 && Math.abs(p.y - h.y) <= h.h / 2), wn = wallNear(p); walk = false;
     if (['door', 'window', 'gap'].includes(tool)) { const o = f('op'); if (o) return opSheet(o.id); if (!wn) return; const r = C.addOpening(P, wn.w.id, tool, wn.c, wn.side); if (!r.ok) return toast(r.msg); commit(r.P); return opSheet(r.id, true); }
+    if (tool === 'tilt') { if (!wn) return; const r = C.toggleTilt(P, wn.w.id, wn.c); commit(r.P); return toast(r.on ? 'Marcada como inclinada. O desenho continua a 90°. Toque de novo para desmarcar.' : 'Marca de parede inclinada removida.'); }
     if (tool === 'erase') { const o = f('op'); if (o) { const N = C.clone(P); N.ops = N.ops.filter(q => q.id !== o.id); return commit(N); } if (wn) { commit(C.eraseSegment(P, wn.w.id, wn.c)); toast('Trecho apagado. Use desfazer se foi engano.'); } return; }
     const o = f('op'); if (o) return opSheet(o.id); const u = f('run'); if (u) return measureSheet(T.runs.find(r => r.key === u.key));
     if (wn) return wallSheet(wn); const m = f('room'); if (m) return roomSheet(m.r); const R = T.regionAt(wx(p.x), wy(p.y)), rm = T.rooms.find(r => r.r === R); if (rm) roomSheet(rm);
@@ -298,7 +301,7 @@
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); toast(`${name} salvo nos downloads.`); }
   const slug = () => P.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'levantamento';
   function exportSheet() {
-    const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas'); if (A.skew.length) w.push(plural(A.skew.length, 'cômodo com esquadro a conferir', 'cômodos com esquadro a conferir'));
+    const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas'); if (P.tilts && P.tilts.length) w.push(plural(P.tilts.length, 'parede inclinada desenhada a 90°', 'paredes inclinadas desenhadas a 90°')); if (A.skew.length) w.push(plural(A.skew.length, 'cômodo com esquadro a conferir', 'cômodos com esquadro a conferir'));
     const s = sheet('Exportar', e ? '<p class="sub">Desenhe pelo menos uma parede para exportar.</p>' : `${w.length ? `<div class="note"><b>O levantamento tem pendências:</b> ${w.join('; ')}. O aviso também vai no desenho.</div>` : ''}
       <p class="f">Unidade do desenho</p><div class="seg" id="xU">${['m', 'cm', 'mm'].map(u => `<button data-u="${u}">${u}</button>`).join('')}</div><p class="f">Escala dos textos e cotas</p><div class="seg" id="xS">${[50, 75, 100].map(u => `<button data-s="${u}">1/${u}</button>`).join('')}</div>
       <div class="row"><button class="btn" id="xD">Planta em DXF (AutoCAD)</button></div><div class="row"><button class="btn sec" id="xJ">Backup do levantamento</button></div>`); if (e) return;
