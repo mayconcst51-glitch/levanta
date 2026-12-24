@@ -188,6 +188,7 @@
     const byKey = {}; P.meas.forEach(m => (byKey[m.key] = m));
     const state = {};
     for (const r of T.runs) state[r.key] = byKey[r.key] ? 'measured' : uf.find(r.p) === uf.find(r.q) ? 'derived' : 'missing';
+    const sq = squareness(P, T, uf), skew = sq.rooms.filter(o => ['skew', 'off1', 'sides'].includes(o.state));
     const missing = [];
     const order = T.runs.slice().sort((a, b) => (a.region === T.outer) - (b.region === T.outer) || a.region - b.region);
     for (const r of order) if (uf.join(r.p, r.q)) missing.push(r);
@@ -195,9 +196,80 @@
     const loose = Math.max(0, uf.count() - axes);
     const opsPending = P.ops.filter(o => !o.ok);
     const bad = new Set(); conflicts.forEach(c => { bad.add(c.m.key); c.path.forEach(m => bad.add(m.key)); });
-    return { state, byKey, missing, conflicts, bad, loose, opsPending, maxGap,
-      done: P.walls.length > 0 && !missing.length && !conflicts.length && !loose && !opsPending.length };
+    return { state, byKey, missing, conflicts, bad, loose, opsPending, maxGap, square: sq.rooms, staleDiags: sq.stale, skew,
+      done: P.walls.length > 0 && !missing.length && !conflicts.length && !loose && !opsPending.length && !skew.length };
   }
+
+  /* ---------- Diagonais e esquadro ----------
+     A diagonal não muda o desenho, que é sempre a 90°: ela só confere se o cômodo real também é.
+     Cada canto é { x, y, sx, sy }: as duas linhas e o lado da face interna em cada uma. */
+  const cornerKey = c => [c.x, c.y, c.sx, c.sy].join(',');
+  const cornerPt = (P, c) => [pos(P, c.x) + half(P, c.sx, c.x), pos(P, c.y) + half(P, c.sy, c.y)];
+  function crossesWall(P, p, q) {
+    const d = [q[0] - p[0], q[1] - p[1]], e = 1e-3;
+    return P.walls.some(w => {
+      const l = P.lines[w.line], h = l.t / 2 - e, s = [faceOf(P, w, w.a, -1) + e, faceOf(P, w, w.b, 1) - e], c = [l.pos - h, l.pos + h];
+      const B = l.axis === 'x' ? [c, s] : [s, c];
+      let t0 = 0, t1 = 1;
+      for (const k of [0, 1]) {
+        if (Math.abs(d[k]) < 1e-12) { if (p[k] <= B[k][0] || p[k] >= B[k][1]) return false; continue; }
+        const u = (B[k][0] - p[k]) / d[k], v = (B[k][1] - p[k]) / d[k];
+        t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v));
+      }
+      return t1 - t0 > 1e-9;
+    });
+  }
+  /* As duas diagonais de um cômodo (0 = desce para a direita, 1 = sobe). Em cômodo recortado, a mais longa em linha livre. */
+  function roomDiagonals(P, T, room) {
+    const seen = {}, runs = T.runs.filter(r => r.region === room.r), out = [null, null];
+    for (const r of runs) for (const [id, s, dir] of [[r.p, r.sp, 1], [r.q, r.sq, -1]]) if (s === -1) {
+      const c = r.axis === 'x' ? { x: id, y: r.line, sx: dir, sy: r.side } : { x: r.line, y: id, sx: r.side, sy: dir };
+      seen[cornerKey(c)] = c;
+    }
+    const cs = Object.values(seen), rect = cs.length === 4 && runs.length === 4, saved = {}, all = [];
+    for (const m of P.diags || []) saved[cornerKey(m.a) + '|' + cornerKey(m.b)] = m;
+    for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
+      let a = cs[i], b = cs[j], p = cornerPt(P, a), q = cornerPt(P, b);
+      if (p[0] > q[0]) { [a, b] = [b, a]; [p, q] = [q, p]; }
+      const w = q[0] - p[0], h = Math.abs(q[1] - p[1]);
+      if (w < 0.3 || h < 0.3 || crossesWall(P, p, q)) continue;
+      const m = saved[cornerKey(a) + '|' + cornerKey(b)];
+      all.push({ slot: q[1] > p[1] ? 0 : 1, a, b, p, q, w, h, len: Math.hypot(w, h), id: m && m.id, val: m ? m.val : null });
+    }
+    for (const d of all) { const c = out[d.slot]; if (!c || (d.val != null) > (c.val != null) || ((d.val != null) === (c.val != null) && d.len > c.len + EPS)) out[d.slot] = d; }
+    return { rect, d: out, ids: all.filter(d => d.id).map(d => d.id) };
+  }
+  /* state: none (sem diagonal) | wait (não dá para concluir) | one (uma bate) | ok | off1 (uma não bate) | skew (fora de esquadro) | sides (iguais entre si, mas não com os lados) */
+  function squareness(P, T, uf) {
+    const known = d => uf.find(d.a.x) === uf.find(d.b.x) && uf.find(d.a.y) === uf.find(d.b.y), used = new Set();
+    const rooms = T.rooms.map(room => {
+      const R = roomDiagonals(P, T, room), M = R.d.filter(d => d && d.val != null), over = v => Math.abs(v) > P.tol + EPS;
+      R.ids.forEach(i => used.add(i)); R.d.forEach(d => { if (d) { d.known = known(d); d.diff = d.val == null ? null : d.val - d.len; } });
+      const o = { r: room.r, rect: R.rect, d: R.d, count: M.length, state: 'none', gap: 0, angle: null };
+      if (!M.length) return o;
+      const kn = M.every(d => d.known), dev = s => (Math.abs(s) < 1 ? Math.abs((Math.asin(s) * 180) / Math.PI) : null);
+      if (M.length === 2 && (R.rect || kn)) {
+        o.gap = R.rect ? M[0].val - M[1].val : M[0].diff - M[1].diff;
+        if (over(o.gap)) { o.state = 'skew'; if (R.rect && kn) o.angle = dev((M[0].val ** 2 - M[1].val ** 2) / (4 * M[0].w * M[0].h)); }
+        else if (!kn) o.state = 'wait';
+        else { o.gap = (M[0].diff + M[1].diff) / 2; o.state = over(o.gap) ? 'sides' : 'ok'; }
+      } else if (M.length === 1 && kn) {
+        const d = M[0]; o.gap = d.diff; o.state = over(d.diff) ? 'off1' : 'one';
+        if (o.state === 'off1' && R.rect) o.angle = dev((d.val ** 2 - d.w ** 2 - d.h ** 2) / (2 * d.w * d.h));
+      } else o.state = 'wait';
+      return o;
+    });
+    return { rooms, stale: (P.diags || []).filter(m => !used.has(m.id)) };
+  }
+  function setDiagonal(P0, d, val) {
+    if (!(val > 0) || val > 500) return { ok: false, msg: 'Digite uma medida maior que zero.' };
+    if (d.known && (val <= Math.abs(d.w - d.h) + EPS || val >= d.w + d.h - EPS || Math.abs(val - d.len) > 0.25 * d.len))
+      return { ok: false, msg: 'Essa diagonal não combina com os lados do cômodo. Confira o valor e os cantos.' };
+    const P = clone(P0); P.diags = (P.diags || []).filter(m => m.id !== d.id);
+    P.diags.push({ id: nid(P, 'd'), a: d.a, b: d.b, val });
+    return { ok: true, P };
+  }
+  function removeDiagonal(P0, id) { const P = clone(P0); P.diags = (P.diags || []).filter(m => m.id !== id); return P; }
 
   function setMeasure(P0, run, val, mode) {
     if (!(val > 0) || val > 500) return { ok: false, msg: 'Digite uma medida maior que zero.' };
@@ -278,6 +350,7 @@
     for (const w of P.walls) { if (w.a === from) w.a = to; if (w.b === from) w.b = to; if (w.line === from) w.line = to; }
     for (const m of P.meas) { if (m.p === from) m.p = to; if (m.q === from) m.q = to; }
     for (const o of P.ops) if (o.ref === from) o.ref = to;
+    for (const m of P.diags || []) for (const c of [m.a, m.b]) { if (c.x === from) c.x = to; if (c.y === from) c.y = to; }
     delete P.lines[from];
   }
 
@@ -349,6 +422,7 @@
       if (r) return r.sp === m.sp && r.sq === m.sq;
       return (!m.sp || hasWall(P, m.p)) && (!m.sq || hasWall(P, m.q));
     });
+    if (P.diags) P.diags = P.diags.filter(m => [m.a.x, m.a.y, m.b.x, m.b.y].every(id => P.lines[id]));
     P.ops = P.ops.filter((o, i) => {
       const sp = abs && abs[i];
       let w = P.walls.find(e => e.id === o.wall);
@@ -586,16 +660,22 @@
       text('ARQ-TEXTO', X(r.cx), Y(r.cy - H * 1.6), H * 1.2, (l.name || 'Cômodo ' + (i + 1)).toUpperCase());
       text('ARQ-TEXTO', X(r.cx), Y(r.cy), H * 0.9, 'A = ' + fmt(r.area) + ' m²');
       text('ARQ-TEXTO', X(r.cx), Y(r.cy + H * 1.4), H * 0.9, 'PD = ' + fmt(l.ceil || P.ceil));
+      if (A.skew.some(e => e.r === r.r)) text('ARQ-PENDENCIA', X(r.cx), Y(r.cy + H * 2.9), H * 0.9, 'CONFERIR ESQUADRO');
     });
     let ty = y1 + 1.6; const row = (s, k = 1, ly = 'ARQ-TEXTO') => { text(ly, X(x0), Y(ty), H * k, s, 0, false); ty += H * 1.9 * k; };
     row(P.name.toUpperCase(), 1.4); if (P.addr) row(P.addr);
     row('PLANTA BAIXA - ESCALA 1/' + P.scale + ' - UNIDADE: ' + P.unit);
     if (P.ops.length) { ty += H; row('QUADRO DE ESQUADRIAS (LARGURA x ALTURA / PEITORIL)');
       P.ops.forEach(q => row(names[q.id] + '  ' + fmt(q.w) + ' x ' + fmt(q.h) + (q.sill ? ' / ' + fmt(q.sill) : ''))); }
+    const sq = A.square.filter(e => e.count);
+    if (sq.length) { ty += H; row('DIAGONAIS MEDIDAS EM CAMPO (DESCENDO E SUBINDO PARA A DIREITA)');
+      sq.forEach(e => { const i = T.rooms.findIndex(r => r.r === e.r), v = e.d.map(d => (d && d.val != null ? fmt(d.val) : '-'));
+        row(((labels[e.r] || {}).name || 'Cômodo ' + (i + 1)) + ':  ' + v.join(' e ')); }); }
     if (!A.done) { ty += H; row('ATENÇÃO: LEVANTAMENTO COM PENDÊNCIAS', 1.2, 'ARQ-PENDENCIA');
       if (A.missing.length) row(A.missing.length + ' medida(s) estimada(s) pelo croqui', 1, 'ARQ-PENDENCIA');
       if (A.conflicts.length) row(A.conflicts.length + ' conferência(s) que não fecham', 1, 'ARQ-PENDENCIA');
       if (A.opsPending.length) row(A.opsPending.length + ' abertura(s) sem posição confirmada', 1, 'ARQ-PENDENCIA');
+      A.skew.forEach(e => { const i = T.rooms.findIndex(r => r.r === e.r); row(((labels[e.r] || {}).name || 'Cômodo ' + (i + 1)) + ': ' + ({ skew: 'fora de esquadro, diagonais com ' + fmt(Math.abs(e.gap)) + ' m de diferença', off1: 'uma diagonal não bate com os lados (' + fmt(Math.abs(e.gap)) + ' m)', sides: 'diagonais iguais, mas não batem com os lados (' + fmt(Math.abs(e.gap)) + ' m)' }[e.state]) + ' - desenhado a 90 graus', 1, 'ARQ-PENDENCIA'); });
       if (A.loose) row('Paredes sem ligação com o restante', 1, 'ARQ-PENDENCIA'); }
     g(0, 'ENDSEC', 0, 'EOF');
     return o.join('\r\n') + '\r\n';
@@ -622,5 +702,5 @@
   }
 
   return { newProject, clone, topology, analyze, setMeasure, removeMeasure, setThickness, addStroke, eraseSegment, addOpening, opSpan, opRefs, opFits, opNames,
-    roomLabels, setLabel, syncLabels, solids, doorGeom, runLength, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
+    roomLabels, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
 });

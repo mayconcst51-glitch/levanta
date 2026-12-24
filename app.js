@@ -47,7 +47,7 @@
         if (db.all().some(q => q.id === p.id)) { p.id = C.newProject().id; p.name += ' (cópia)'; } db.put(p); open(p); } catch (e) { toast('Esse arquivo não é um backup válido do Levanta.'); } }; f.click(); };
   }
   const plural = (n, a, b) => n + ' ' + (n === 1 ? a : b);
-  function summary(a, p) { if (!p.walls.length) return 'vazio'; if (a.conflicts.length) return 'há medidas que não fecham'; const n = a.missing.length + a.opsPending.length; return n ? plural(n, 'pendência', 'pendências') : a.loose ? 'paredes soltas' : 'completo'; }
+  function summary(a, p) { if (!p.walls.length) return 'vazio'; if (a.conflicts.length) return 'há medidas que não fecham'; const n = a.missing.length + a.opsPending.length; return n ? plural(n, 'pendência', 'pendências') : a.loose ? 'paredes soltas' : a.skew.length ? 'conferir esquadro' : 'completo'; }
   function open(p) { P = p; undo = []; redo = []; tool = p.walls.length ? 'pan' : 'draw'; $('#home').hidden = true; $('#editor').hidden = false; tools(); size(); fit(); refresh(); }
 
   /* ---------- Desenho ---------- */
@@ -93,6 +93,8 @@
         g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = l.name ? COL.ink : COL.mute; g.font = '650 14px system-ui,sans-serif'; g.fillText(l.name || 'Cômodo ' + (i + 1), X, Y - 8, w - 40);
         const est = r.keys.some(k => A.state[k] === 'missing'); g.font = '13px system-ui,sans-serif'; g.fillStyle = COL.mute; g.fillText((est ? '± ' : '') + C.fmt(r.area) + ' m²', X, Y + 9, w - 40);
         hits.push({ t: 'room', r, x: X, y: Y, w: 80, h: 40 }); });
+      A.square.forEach(o => o.d.forEach((d, i) => { if (!d) return; const f = focus === 'diag:' + o.r + ':' + i; if (!f && d.val == null) return;
+        g.strokeStyle = f ? '#e0701a' : A.skew.includes(o) ? COL.bad : COL.go; g.lineWidth = f ? 5 : 1.4; g.setLineDash(f ? [] : [7, 6]); g.beginPath(); g.moveTo(sx(d.p[0]), sy(d.p[1])); g.lineTo(sx(d.q[0]), sy(d.q[1])); g.stroke(); g.setLineDash([]); }));
       T.runs.slice().sort((a, b) => (a.key === focus) - (b.key === focus)).forEach(r => {
         const s = A.state[r.key], len = C.runLength(P, r), px = len * V.k; if (px < 44 && r.key !== focus) return; if (s === 'derived' && px < 60 && r.key !== focus) return;
         const [x, y] = runPt(r), off = r.region === T.outer ? 24 : 15, m = A.byKey[r.key];
@@ -113,12 +115,15 @@
     else if (A.conflicts.length) { c = 'bad'; const k = A.conflicts[0]; t = `Não fecha: ${gap(k.gap)} de diferença`; sub = plural(A.conflicts.length, 'conferência para rever', 'conferências para rever'); b = 'Ver medidas'; }
     else if (n + m) { c = 'warn'; t = n ? (n === 1 ? 'Falta 1 medida' : `Faltam ${n} medidas`) : plural(m, 'abertura sem posição', 'aberturas sem posição'); if (n && m) sub = plural(m, 'abertura sem posição', 'aberturas sem posição'); b = 'Medir próxima'; }
     else if (A.loose) { c = 'warn'; t = 'Há paredes soltas'; sub = 'Ligue-as ao restante da planta com um risco.'; }
-    else { c = 'ok'; t = 'Medidas completas'; sub = A.maxGap > 0.0005 ? `Maior diferença entre medidas: ${gap(A.maxGap)}` : 'Meça mais um lado para conferir.'; }
+    else if (A.skew.length) { c = 'warn'; t = A.skew.length === 1 ? 'Conferir esquadro: ' + esc(roomName(A.skew[0].r)) : `Conferir esquadro de ${A.skew.length} cômodos`; sub = 'As diagonais não batem.'; b = 'Ver'; }
+    else { c = 'ok'; t = 'Medidas completas'; if (toSquare()) b = 'Medir diagonal'; sub = A.maxGap > 0.0005 ? `Maior diferença entre medidas: ${gap(A.maxGap)}` : 'Meça mais um lado para conferir.'; }
     s.className = 'status ' + c; s.innerHTML = `<button class="txt" id="sList">${t}${sub ? `<small>${sub}</small>` : ''}</button>${b ? `<button class="btn" id="sGo">${b}</button>` : ''}`;
-    $('#sList').onclick = listSheet; if (b) $('#sGo').onclick = () => (A.conflicts.length ? listSheet() : next());
+    $('#sList').onclick = listSheet; if (b) $('#sGo').onclick = () => (A.conflicts.length ? listSheet() : A.missing.length || A.opsPending.length ? next() : A.skew.length ? squareSheet(A.skew[0].r) : diagSheet(toSquare().r));
   }
   const gap = v => { const c = Math.abs(v) * 100; return (c < 10 ? c.toFixed(1).replace('.', ',').replace(',0', '') : Math.round(c)) + ' cm'; };
-  function next() { walk = true; if (A.missing.length) return measureSheet(A.missing[0]); if (A.opsPending.length) return opSheet(A.opsPending[0].id); walk = false; closeSheet(); fit(); draw(); if (A.done) toast('Medidas completas. Meça mais um lado para conferir, ou exporte.'); }
+  const roomName = r => { const i = T.rooms.findIndex(e => e.r === r); return (C.roomLabels(P, T)[r] || {}).name || 'Cômodo ' + (i + 1); };
+  const toSquare = () => A.square.find(o => o.d.some(d => d && d.val == null));
+  function next() { walk = true; if (A.missing.length) return measureSheet(A.missing[0]); if (A.opsPending.length) return opSheet(A.opsPending[0].id); walk = false; closeSheet(); fit(); draw(); if (A.done) toast('Medidas completas. Agora confira o esquadro pelas diagonais.'); }
 
   function tools() { const D = [['draw', 'Riscar'], ['pan', 'Mover'], ['door', 'Porta'], ['window', 'Janela'], ['gap', 'Vão'], ['erase', 'Apagar']];
     $('#tools').innerHTML = D.map(([k, n]) => `<button data-t="${k}" aria-pressed="${tool === k}">${I[k]}${n}</button>`).join('');
@@ -160,12 +165,50 @@
   function runName(r) { const L = C.roomLabels(P, T), i = T.rooms.findIndex(e => e.r === r.region), rm = i < 0 ? 'Lado de fora' : (L[r.region] && L[r.region].name) || 'Cômodo ' + (i + 1);
     return [rm, r.axis === 'x' ? (r.side > 0 ? 'parede de cima' : 'parede de baixo') : r.side > 0 ? 'parede da esquerda' : 'parede da direita']; }
 
+  const KEYS = `<div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9, ',', 0, 'del'].map(k => `<button data-k="${k}"${k === 'del' ? ' aria-label="Apagar dígito"' : ''}>${k === 'del' ? I.del : k}</button>`).join('')}</div>`;
+
+  /* ---------- Diagonais ---------- */
+  const DIR = ['Do canto de cima, à esquerda, até o de baixo, à direita.', 'Do canto de baixo, à esquerda, até o de cima, à direita.'];
+  function diagSheet(r, slot) {
+    const o = A.square.find(e => e.r === r); if (!o) return closeSheet(); if (slot == null) slot = o.d.findIndex(d => d && d.val == null); const d = o.d[slot]; if (!d) return squareSheet(r);
+    let v = '', err = ''; const had = d.val != null; walk = false; focus = 'diag:' + r + ':' + slot;
+    const s = sheet(`${esc(roomName(r))}, diagonal`, `<p class="sub">${DIR[slot]} Meça por dentro, de quina a quina.</p><div class="disp" id="mD"><span id="mV"></span><span class="r" id="mR"></span></div><p class="emsg" id="mE" hidden></p><div style="height:10px"></div>${KEYS}
+      <div class="row">${had ? '<button class="btn del" id="mX">Remover</button>' : '<button class="btn sec" id="mS">Pular</button>'}<button class="btn" id="mOk">Salvar</button></div>`, true);
+    const show = () => { const n = C.parseMeters(v); $('#mV').textContent = v || (had ? C.fmt(d.val) : '0,00'); $('#mV').style.color = v ? '' : '#9aa8a2';
+      $('#mR').textContent = v ? (n > 0 ? '= ' + C.fmt(n, 3).replace(/0$/, '') + ' m' : '') : had ? 'medida atual' : (d.known ? 'no esquadro: ' : 'croqui: ') + C.fmt(d.len) + ' m';
+      $('#mD').classList.toggle('err', !!err); $('#mE').hidden = !err; $('#mE').textContent = err; };
+    const press = k => { err = ''; if (k === 'del') v = v.slice(0, -1); else if (k === ',') { if (!v.includes(',')) v = (v || '0') + ','; } else if (v.length < 6) v += k; show(); };
+    const save = () => { const n = v ? C.parseMeters(v) : had ? d.val : NaN; if (!(n > 0)) { err = 'Digite a medida da trena.'; return show(); }
+      const q = C.setDiagonal(P, d, n); if (!q.ok) { err = q.msg; return show(); } commit(q.P); after(1 - slot); };
+    const after = k => { const e = A.square.find(x => x.r === r); if (e && e.d[k] && e.d[k].val == null && k !== slot) diagSheet(r, k); else squareSheet(r); };
+    s.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => press(b.dataset.k))); $('#mOk').onclick = save;
+    if (had) $('#mX').onclick = () => { commit(C.removeDiagonal(P, d.id)); squareSheet(r); }; else $('#mS').onclick = closeSheet;
+    onKey = e => { if (/^\d$/.test(e.key)) press(e.key); else if (e.key === ',' || e.key === '.') press(','); else if (e.key === 'Backspace') press('del'); else if (e.key === 'Enter') { e.preventDefault(); save(); } };
+    show(); reveal((d.p[0] + d.q[0]) / 2, (d.p[1] + d.q[1]) / 2);
+  }
+  function squareText(o) {
+    const ang = o.angle != null && o.angle >= 0.05 ? ` Os cantos estão cerca de ${C.fmt(o.angle, 1)}° fora dos 90°.` : '', G = gap(o.gap);
+    return { none: ['', 'Meça as duas diagonais para saber se o cômodo está no esquadro.'],
+      wait: ['', o.count < 2 ? 'Meça a outra diagonal para comparar.' : 'As duas diagonais batem entre si. Meça os lados do cômodo para concluir.'],
+      one: ['', 'Esta diagonal bate com os lados. Meça a outra para confirmar o esquadro.'],
+      ok: ['ok', 'No esquadro: as diagonais batem entre si e com os lados.'],
+      off1: ['warn', `<b>A diagonal não bate com os lados: ${G} de diferença.</b><br>Pode ser erro de medida ou cômodo fora de esquadro. Meça a outra para saber.`],
+      skew: ['bad', `<b>Fora de esquadro: ${G} de diferença entre as diagonais.</b><br>${ang} A planta continua desenhada a 90°, e o aviso vai no DXF.`],
+      sides: ['warn', `<b>As diagonais batem entre si, mas não com os lados: ${G}.</b><br>Meça de novo a largura e o comprimento. Se estiverem certos, há paredes opostas de tamanhos diferentes.`] }[o.state];
+  }
+  function squareSheet(r) {
+    const o = A.square.find(e => e.r === r); if (!o) return closeSheet(); focus = null; const [c, t] = squareText(o), any = o.d.some(Boolean), nx = o.d.findIndex(d => d && d.val == null);
+    const s = sheet('Esquadro: ' + esc(roomName(r)), !any ? '<p class="sub">Não há uma diagonal livre para medir neste cômodo.</p>' : `${c ? `<div class="note ${c}">${t}</div>` : `<p class="sub">${t}</p>`}<ul class="list">${o.d.map((d, i) => (d ? `<li><button data-g="${i}">${i ? 'Diagonal que sobe' : 'Diagonal que desce'}<small>${d.val != null ? C.fmt(d.val) + ' m medidos' : 'não medida'}${d.known ? ', ' + C.fmt(d.len) + ' m no esquadro' : ''}</small></button></li>` : '')).join('')}</ul>${o.rect ? '' : '<p class="sub">Cômodo recortado: aparecem as diagonais mais longas em linha livre.</p>'}` +
+      `<div class="row"><button class="btn sec" id="qC">Fechar</button>${nx >= 0 ? '<button class="btn" id="qN">Medir diagonal</button>' : ''}</div>`);
+    s.querySelectorAll('[data-g]').forEach(b => (b.onclick = () => diagSheet(r, +b.dataset.g))); $('#qC').onclick = () => { closeSheet(); fit(); draw(); }; if (nx >= 0) $('#qN').onclick = () => diagSheet(r, nx); draw();
+  }
+
   function measureSheet(r) {
     const cur = A.byKey[r.key]; let v = '', mode = cur ? cur.mode : 'face', err = ''; focus = r.key;
     const [rm, wl] = runName(r);
     const s = sheet(`${esc(rm)}, ${wl}`, `<div class="disp" id="mD"><span id="mV"></span><span class="r" id="mR"></span></div><p class="emsg" id="mE" hidden></p>
       <div class="seg" role="group" aria-label="Como foi medido"><button data-m="face">De face a face</button><button data-m="axis">De eixo a eixo</button></div>
-      <div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9, ',', 0, 'del'].map(k => `<button data-k="${k}"${k === 'del' ? ' aria-label="Apagar dígito"' : ''}>${k === 'del' ? I.del : k}</button>`).join('')}</div>
+      ${KEYS}
       <div class="row">${cur ? '<button class="btn del" id="mX">Remover</button>' : '<button class="btn sec" id="mS">Pular</button>'}<button class="btn" id="mOk">${walk ? 'Salvar e próxima' : 'Salvar'}</button></div>`, true);
     const show = () => { $('#mV').textContent = v || (cur ? C.fmt(cur.val) : '0,00'); $('#mV').style.color = v ? '' : '#9aa8a2'; const n = C.parseMeters(v);
       $('#mR').textContent = v ? (n > 0 ? '= ' + C.fmt(n, 3).replace(/0$/, '') + ' m' : '') : cur ? 'medida atual' : 'croqui: ' + C.fmt(C.runLength(P, r, mode)) + ' m';
@@ -207,7 +250,8 @@
     s.querySelectorAll('[data-e]').forEach(b => (b.onclick = () => { $('#wT').value = C.fmt(+b.dataset.e, 3); s.querySelectorAll('[data-e]').forEach(q => q.setAttribute('aria-pressed', q === b)); }));
     $('#wX').onclick = () => { commit(C.eraseSegment(P, h.w.id, h.c)); closeSheet(); };
     $('#wOk').onclick = () => { const t = C.parseMeters($('#wT').value), r = t > 0.02 && t <= 1.5 ? C.setThickness(P, h.w.line, t) : { msg: 'Use uma espessura entre 0,03 e 1,50 m.' }; if (!r.ok) { $('#wE').hidden = false; $('#wE').textContent = r.msg; return; } commit(r.P); closeSheet(); }; }
-  function roomSheet(r) { const l = C.roomLabels(P, T)[r.r] || {}; const s = sheet('Cômodo', `<label class="f">Nome<input id="rN" maxlength="30" value="${esc(l.name || '')}"></label><div class="seg">${['Sala', 'Cozinha', 'Quarto', 'Suíte', 'Banheiro', 'Lavanderia', 'Circulação', 'Varanda', 'Garagem'].map(n => `<button>${n}</button>`).join('')}</div>${num('rC', 'Pé-direito (m)', l.ceil || P.ceil)}<p class="emsg" id="rE" hidden></p><div class="row"><button class="btn" id="rOk">Salvar</button></div>`);
+  function roomSheet(r) { const l = C.roomLabels(P, T)[r.r] || {}; const s = sheet('Cômodo', `<label class="f">Nome<input id="rN" maxlength="30" value="${esc(l.name || '')}"></label><div class="seg">${['Sala', 'Cozinha', 'Quarto', 'Suíte', 'Banheiro', 'Lavanderia', 'Circulação', 'Varanda', 'Garagem'].map(n => `<button>${n}</button>`).join('')}</div>${num('rC', 'Pé-direito (m)', l.ceil || P.ceil)}<p class="emsg" id="rE" hidden></p><div class="row"><button class="btn sec" id="rG">Medir diagonais</button><button class="btn" id="rOk">Salvar</button></div>`);
+    $('#rG').onclick = () => { $('#rOk').click(); if ($('#sheet').hidden) squareSheet(r.r); };
     s.querySelectorAll('.seg button').forEach(b => (b.onclick = () => ($('#rN').value = b.textContent)));
     $('#rOk').onclick = () => { const c = C.parseMeters($('#rC').value); if (!(c > 0)) { $('#rE').hidden = false; $('#rE').textContent = 'Digite o pé-direito em metros.'; return; } commit(C.setLabel(P, r, { name: $('#rN').value.trim(), ceil: c })); closeSheet(); }; }
 
@@ -217,9 +261,13 @@
     let h = A.conflicts.map(c => `<div class="note bad"><b>Diferença de ${gap(c.gap)}</b><br>Estas medidas deveriam fechar entre si. Meça de novo a mais suspeita.</div><ul class="list">${[c.m, ...c.path].map(row).join('')}</ul>`).join('');
     if (A.missing.length) h += `<p class="sub">Para fechar a planta, faltam:</p><ul class="list">${A.missing.map(r => li(r, 'croqui: ' + C.fmt(C.runLength(P, r)) + ' m')).join('')}</ul>`;
     if (A.opsPending.length) { const n = C.opNames(P); h += `<p class="sub">Aberturas com posição estimada:</p><ul class="list">${A.opsPending.map(o => `<li><button data-o="${o.id}">${KN[o.kind]} ${n[o.id]}</button></li>`).join('')}</ul>`; }
+    const sq = A.square.filter(o => o.count || o.d.some(Boolean)), ST = { none: 'diagonais não medidas', wait: 'conferência incompleta', one: 'uma diagonal confere, falta a outra', ok: 'no esquadro', off1: 'uma diagonal não bate com os lados', skew: 'fora de esquadro', sides: 'diagonais não batem com os lados' };
+    if (sq.length) h += `<p class="sub">Esquadro dos cômodos:</p><ul class="list">${sq.map(o => `<li><button data-q="${o.r}">${esc(roomName(o.r))}<small>${ST[o.state]}</small></button></li>`).join('')}</ul>`;
+    if (A.staleDiags.length) h += `<ul class="list">${A.staleDiags.map(m => `<li><button data-z="${m.id}">Diagonal de antes da mudança no desenho<small>${C.fmt(m.val)} m. Toque para remover.</small></button></li>`).join('')}</ul>`;
     if (!A.conflicts.length && P.meas.length) h += `<p class="sub">Medidas feitas:</p><ul class="list">${P.meas.map(row).join('')}</ul>`;
     const s = sheet('Conferência', h || '<p class="sub">Nada pendente.</p>');
     s.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => { walk = false; measureSheet(rk[b.dataset.k]); })); s.querySelectorAll('[data-o]').forEach(b => (b.onclick = () => { walk = false; opSheet(b.dataset.o); }));
+    s.querySelectorAll('[data-q]').forEach(b => (b.onclick = () => squareSheet(+b.dataset.q))); s.querySelectorAll('[data-z]').forEach(b => (b.onclick = () => { commit(C.removeDiagonal(P, b.dataset.z)); listSheet(); }));
     s.querySelectorAll('[data-d]').forEach(b => (b.onclick = () => { commit(C.removeMeasure(P, b.dataset.d)); listSheet(); }));
   }
   function projectSheet() {
@@ -250,7 +298,7 @@
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); toast(`${name} salvo nos downloads.`); }
   const slug = () => P.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'levantamento';
   function exportSheet() {
-    const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas');
+    const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas'); if (A.skew.length) w.push(plural(A.skew.length, 'cômodo com esquadro a conferir', 'cômodos com esquadro a conferir'));
     const s = sheet('Exportar', e ? '<p class="sub">Desenhe pelo menos uma parede para exportar.</p>' : `${w.length ? `<div class="note"><b>O levantamento tem pendências:</b> ${w.join('; ')}. O aviso também vai no desenho.</div>` : ''}
       <p class="f">Unidade do desenho</p><div class="seg" id="xU">${['m', 'cm', 'mm'].map(u => `<button data-u="${u}">${u}</button>`).join('')}</div><p class="f">Escala dos textos e cotas</p><div class="seg" id="xS">${[50, 75, 100].map(u => `<button data-s="${u}">1/${u}</button>`).join('')}</div>
       <div class="row"><button class="btn" id="xD">Planta em DXF (AutoCAD)</button></div><div class="row"><button class="btn sec" id="xJ">Backup do levantamento</button></div>`); if (e) return;
