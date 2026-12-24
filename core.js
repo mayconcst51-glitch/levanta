@@ -892,20 +892,60 @@
   const fmt = (v, d = 2) => v.toFixed(d).replace('.', ',');
 
   /* Cotas da planta: internas por cômodo (sem repetir) e totais externas. */
-  function dimensions(P, T) {
-    const out = [];
-    const seen = new Set(), G = geo(P), len = {};
+  function dimensions(P, T, A) {
+    const out = [], by = {}, G = geo(P);
     for (const r of T.runs) {
       if (!r.sp && !r.sq) continue;
-      const ext = r.region === T.outer, k = [r.region, r.p, r.q].join('|');
-      if (G) { const [p, q] = G.runEnds(r), L = V2.len(V2.sub(q, p)), u = V2.unit(V2.sub(q, p)), h = r.axis === 'x', n = h ? [-u[1] * r.side, u[0] * r.side] : [u[1] * r.side, -u[0] * r.side];
-        if ((len[k] = len[k] || []).some(e => Math.abs(e - L) < 0.005)) continue; len[k].push(L); out.push({ e1: p, e2: q, n, off: ext ? 0.8 : 0.5, len: L, ext }); continue; }
-      if (seen.has(k)) continue; seen.add(k);
-      const a = pos(P, r.p) - half(P, r.sp, r.p), b = pos(P, r.q) + half(P, r.sq, r.q);
-      const l = P.lines[r.line], face = l.pos + (r.side * l.t) / 2;
-      const h = r.axis === 'x'; out.push({ e1: h ? [a, face] : [face, a], e2: h ? [b, face] : [face, b], n: h ? [0, r.side] : [r.side, 0], off: ext ? 0.8 : 0.5, len: b - a, ext });
+      const ext = r.region === T.outer, k = [r.region, r.p, r.q].join('|'), h = r.axis === 'x'; let e1, e2, n;
+      if (G) { [e1, e2] = G.runEnds(r); const u = V2.unit(V2.sub(e2, e1)); n = h ? [-u[1] * r.side, u[0] * r.side] : [u[1] * r.side, -u[0] * r.side]; }
+      else { const a = pos(P, r.p) - half(P, r.sp, r.p), b = pos(P, r.q) + half(P, r.sq, r.q), face = faceAt(P, r.line, r.side); e1 = h ? [a, face] : [face, a]; e2 = h ? [b, face] : [face, b]; n = h ? [0, r.side] : [r.side, 0]; }
+      const len = V2.len(V2.sub(e2, e1)), side = { e1, e2, n }, same = (by[k] = by[k] || []).find(d => Math.abs(d.len - len) < 0.005);
+      if (same) { same.sides.push(side); continue; }
+      const d = { sides: [side], len, ext, region: r.region, est: A.state[r.key] === 'missing' }; by[k].push(d); out.push(d);
     }
     return out;
+  }
+
+  /* ---------- Textos sem sobreposição ----------
+     Caixa = [x0, y0, x1, y1]. Serve para a tela e para o DXF. */
+  const boxAt = (x, y, w, h, t = 0) => { const c = Math.abs(Math.cos(t)), k = Math.abs(Math.sin(t)), a = (w * c + h * k) / 2, b = (w * k + h * c) / 2; return [x - a, y - b, x + a, y + b]; };
+  const hitBox = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+  const inRegion = (T, b, r, m = 0) => [[b[0] - m, b[1] - m], [b[2] + m, b[1] - m], [b[2] + m, b[3] + m], [b[0] - m, b[3] + m], [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]].every(p => T.regionAt(p[0], p[1]) === r);
+  /* Largura aproximada em Arial, para altura h de letra maiúscula. */
+  const textW = (t, h) => [...t.replace(/%%p/g, '±')].reduce((w, c) => w + (/[ ,.:;|iIlj]/.test(c) ? 0.4 : /[0-9±=+²-]/.test(c) ? 0.8 : c === c.toUpperCase() ? 1.1 : 0.8), 0) * h;
+  /* Posição de uma cota: lado, afastamento da parede e ponto do texto ao longo da linha. */
+  function dimPlace(d, side, off, at, H, label) {
+    const { e1, e2, n } = d.sides[side], u = V2.unit(V2.sub(e2, e1)); let rot = +((Math.atan2(-u[1], u[0]) * 180) / Math.PI).toFixed(6); if (rot <= -90) rot += 180; if (rot > 90) rot -= 180;
+    const t = (rot * Math.PI) / 180, l1 = V2.add(e1, n, off), l2 = V2.add(e2, n, off), m = V2.add(V2.add(l1, V2.sub(l2, l1), at), [-Math.sin(t), -Math.cos(t)], H * 0.9), z = H * 0.1;
+    const seg = (a, b) => { const c = Math.abs(u[0] * u[1]) < 1e-6 ? 1 : 12, o = []; for (let i = 0; i < c; i++) { const p = V2.add(a, V2.sub(b, a), i / c), q = V2.add(a, V2.sub(b, a), (i + 1) / c); o.push([Math.min(p[0], q[0]) - z, Math.min(p[1], q[1]) - z, Math.max(p[0], q[0]) + z, Math.max(p[1], q[1]) + z]); } return o; };
+    return { e1, e2, n, l1, l2, m, rot: rot === 0 ? 0 : rot, at, flat: Math.abs(rot % 90) < 1e-3, text: boxAt(m[0], m[1], textW(label, H), H * 1.25, t), main: seg(l1, l2), lines: [...seg(l1, l2), ...seg(e1, l1), ...seg(e2, l2)] };
+  }
+  /* Escolhe, cômodo a cômodo, onde ficam nome e cotas. tags = textos já fixos (portas, janelas, escadas); solid = escadas. */
+  function arrange(P, T, dims, H, label, roomText, tags, solid) {
+    const cost = { text: 100, cross: 40, out: 60 }, rooms = {}, res = new Map(), texts = tags.slice(), lines = [], thick = Math.max(0.05, ...P.walls.map(w => P.lines[w.line].t / 2));
+    const put = (list, tx0, ln0) => { const tx = tx0.slice(), ln = ln0.slice(), got = []; let sum = 0;
+      for (const d of list) { let best = null; const offs = d.ext ? [0.8, 1.2, 1.6, 0.5] : [0.5, 0.35, 0.7, 0.25, 0.95, 1.3, 1.8];
+        search: for (let s = 0; s < d.sides.length; s++) for (let i = 0; i < offs.length; i++) for (const at of [0.5, 0.35, 0.65, 0.22, 0.78, 0.12, 0.88]) {
+          let c = i * 1.5 + s * 1 + Math.abs(at - 0.5) * 6; if (best && c >= best.c) continue;
+          const q = dimPlace(d, s, offs[i], at, H, label(d)); if (!inRegion(T, q.text, d.region, d.ext ? 0 : thick)) c += cost.out;
+          for (const b of q.main) if (T.regionAt((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) !== d.region) c += cost.out / q.main.length;
+          for (const b of tx) { if (hitBox(q.text, b)) c += cost.text; if (q.lines.some(l => hitBox(l, b))) c += cost.cross; if (best && c >= best.c) break; }
+          for (const b of ln) if (hitBox(q.text, b)) c += cost.cross;
+          for (const b of solid) if (hitBox(q.text, b)) c += 12;
+          if (!best || c < best.c) best = { c, q }; if (c === 0) break search; }
+        sum += best.c; got.push([d, best.q]); tx.push(best.q.text); ln.push(...best.q.lines); }
+      return { sum, got, tx, ln }; };
+    const byLen = l => l.slice().sort((a, b) => a.len - b.len);
+    for (const r of T.rooms) { const lines3 = roomText(r), mine = byLen(dims.filter(d => d.region === r.r)), W = r.bb[2] - r.bb[0], HH = r.bb[3] - r.bb[1], cand = [];
+      for (const k of [1, 0.85, 0.7, 0.55]) for (const rot of [0, 90]) { const w = Math.max(...lines3.map(([t, f]) => textW(t, f * H * k))), h = H * k * (lines3.length > 3 ? 5.8 : 4.3);
+        const at = [[r.cx, r.cy]]; for (const a of [0.5, 0.3, 0.7, 0.18, 0.82]) for (const b of [0.5, 0.3, 0.7, 0.18, 0.82]) at.push([r.bb[0] + W * a, r.bb[1] + HH * b]);
+        for (const [x, y] of at) { const box = boxAt(x, y, w, h, (rot * Math.PI) / 180); let c = (1 - k) * 40 + (rot ? 8 : 0) + (3 * Math.hypot(x - r.cx, y - r.cy)) / Math.max(W, HH);
+          if (!inRegion(T, box, r.r, thick)) c += cost.out * 2; for (const b of texts) if (hitBox(box, b)) c += cost.text; for (const b of solid) if (hitBox(box, b)) c += 12; cand.push({ c, x, y, k, rot, box }); } }
+      cand.sort((a, b) => a.c - b.c); let best = null;
+      for (const l of cand.slice(0, 26)) { if (best && l.c >= best.t) break; const q = put(mine, texts.concat([l.box]), lines), t = l.c + q.sum; if (!best || t < best.t) best = { t, l, q }; }
+      rooms[r.r] = best.l; best.q.got.forEach(([d, q]) => res.set(d, q)); texts.splice(0, texts.length, ...best.q.tx); lines.splice(0, lines.length, ...best.q.ln); }
+    put(byLen(dims.filter(d => !res.has(d))), texts, lines).got.forEach(([d, q]) => res.set(d, q));
+    return { rooms, dims: dims.map(d => res.get(d)) };
   }
 
   /* ---------- DXF R12 (ASCII, Windows-1252) ---------- */
@@ -931,13 +971,21 @@
     g(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1009', 9, '$DWGCODEPAGE', 3, 'ANSI_1252', 9, '$EXTMIN', 10, X(x0 - 1.5), 20, Y(y1 + 3), 30, 0,
       9, '$EXTMAX', 10, X(roofs.length ? x1 + shift + 1.5 : x1 + 1.5), 20, Y(y0 - 1.5), 30, 0, 9, '$LUNITS', 70, 2, 9, '$LUPREC', 70, P.unit === 'm' ? 2 : 0, 9, '$DIMSTYLE', 2, 'STANDARD',
       9, '$DIMTXT', 40, D(H), 9, '$DIMASZ', 40, D(H * 0.7), 9, '$DIMTSZ', 40, D(H * 0.5), 9, '$DIMEXO', 40, D(H * 0.6), 9, '$DIMEXE', 40, D(H * 0.6), 9, '$DIMTAD', 70, 1, 9, '$DIMTIH', 70, 0, 9, '$DIMTOH', 70, 0, 0, 'ENDSEC');
-    const LY = [['0', 7], ['ARQ-PAREDE', 7], ['ARQ-PORTA', 3], ['ARQ-JANELA', 5], ['ARQ-COTA', 1], ['ARQ-TEXTO', 2], ['ARQ-ESCADA', 4], ['ARQ-TELHADO', 30], ['ARQ-TELHADO-PAREDE', 8], ['ARQ-PENDENCIA', 6]];
+    const LY = [['0', 7], ['ARQ-PAREDE', 7], ['ARQ-PORTA', 3], ['ARQ-JANELA', 5], ['ARQ-COTA', 1], ['ARQ-COTA-ESTIMADA', 6], ['ARQ-TEXTO', 2], ['ARQ-ESCADA', 4], ['ARQ-TELHADO', 30], ['ARQ-TELHADO-PAREDE', 8], ['ARQ-PENDENCIA', 6]];
     g(0, 'SECTION', 2, 'TABLES', 0, 'TABLE', 2, 'LTYPE', 70, 1, 0, 'LTYPE', 2, 'CONTINUOUS', 70, 0, 3, 'Solid line', 72, 65, 73, 0, 40, 0, 0, 'ENDTAB');
     g(0, 'TABLE', 2, 'LAYER', 70, LY.length); LY.forEach(([a, c]) => g(0, 'LAYER', 2, a, 70, 0, 62, c, 6, 'CONTINUOUS')); g(0, 'ENDTAB');
     g(0, 'TABLE', 2, 'STYLE', 70, 1, 0, 'STYLE', 2, 'STANDARD', 70, 0, 40, 0, 41, 1, 50, 0, 71, 0, 42, D(H), 3, 'arial.ttf', 4, '', 0, 'ENDTAB');
     g(0, 'TABLE', 2, 'DIMSTYLE', 70, 1, 0, 'DIMSTYLE', 2, 'STANDARD', 70, 0, 40, 1, 41, D(H * 0.7), 42, D(H * 0.6), 44, D(H * 0.6), 140, D(H), 142, D(H * 0.5), 147, D(H * 0.4), 73, 0, 74, 0, 77, 1, 0, 'ENDTAB', 0, 'ENDSEC');
 
-    const RG = geo(P), dims = dimensions(P, T), pName = q => 'PORTA_' + Math.round(q.w * 100), jName = q => { const w = P.walls.find(e => e.id === q.wall); return 'JANELA_' + Math.round(q.w * 100) + 'X' + Math.round(P.lines[w.line].t * 100); };
+    const RG = geo(P), dims = dimensions(P, T, A), dimText = d => (d.est ? '%%p' : '') + (P.unit === 'm' ? fmt(d.len) : String(Math.round(d.len * K))), est = r => r.keys.some(k => A.state[k] === 'missing');
+    const roomText = r => { const l = labels[r.r] || {}, t = [[(l.name || 'Cômodo ' + (T.rooms.indexOf(r) + 1)).toUpperCase(), 1.2], ['A = ' + (est(r) ? '%%p' : '') + fmt(r.area) + ' m²', 0.9], ['PD = ' + fmt(l.ceil || P.ceil), 0.9]]; if (A.skew.some(e => e.r === r.r)) t.push(['CONFERIR ESQUADRO', 0.9]); return t; };
+    const norm = a => { const r = +((Math.atan2(-a[1], a[0]) * 180) / Math.PI).toFixed(6); return r <= -90 ? r + 180 : r > 90 ? r - 180 : r; };
+    const opTag = q => { const w = P.walls.find(e => e.id === q.wall), l = P.lines[w.line], [lo, hi] = opSpan(P, q), mid = (lo + hi) / 2, v = l.axis === 'x', R = RG && RG.opPlace(q), side = q.kind === 'door' ? -q.side : outSide(w, q), off = side * (l.t / 2 + H * 1.2);
+      if (R) { const z = V2.add(V2.add(R.p, R.u, q.w / 2), R.n, off); return [z[0], z[1], norm(R.u)]; } return v ? [l.pos + off, mid, 90] : [mid, l.pos + off, 0]; };
+    const stairTag = s => { const b = stairPlace(P, s), q = b.arrow[0], q2 = b.arrow[1], v = Math.abs(q2[0] - q[0]) < Math.abs(q2[1] - q[1]), m = s.type === 'caracol' ? [(b.x0 + b.x1) / 2, b.y1 + H * 1.2] : [q[0] + Math.sign(q2[0] - q[0]) * (v ? 0 : H * 4) + (v ? H : 0), q[1] + Math.sign(q2[1] - q[1]) * (v ? H * 4 : 0) - (v ? 0 : H)]; return [m[0], m[1], v && s.type !== 'caracol' ? 90 : 0]; };
+    const tagBox = ([x, y, t], str, h) => boxAt(x, y, textW(str, h), h * 1.25, (t * Math.PI) / 180);
+    const plan = arrange(P, T, dims, H, dimText, roomText, P.ops.map(q => tagBox(opTag(q), names[q.id], H * 0.8)).concat(stairs.map((s, i) => tagBox(stairTag(s), 'E' + (i + 1) + ' SOBE', H * 0.9))), stairs.map(s => { const b = stairPlace(P, s); return [b.x0, b.y0, b.x1, b.y1]; }));
+    const pName = q => 'PORTA_' + Math.round(q.w * 100), jName = q => { const w = P.walls.find(e => e.id === q.wall); return 'JANELA_' + Math.round(q.w * 100) + 'X' + Math.round(P.lines[w.line].t * 100); };
     g(0, 'SECTION', 2, 'BLOCKS');
     const block = (nm, ly, fl, fn) => { g(0, 'BLOCK', 8, ly, 2, nm, 70, fl, 10, 0, 20, 0, 30, 0, 3, nm, 1, ''); fn(); g(0, 'ENDBLK', 8, ly); };
     const done = new Set();
@@ -955,45 +1003,37 @@
         }
       });
     });
-    /* rot em graus no sentido do DXF, entre -90 (exclusive) e 90; up = lado de cima do texto. */
-    const dimPts = d => {
-      const u = V2.unit(V2.sub(d.e2, d.e1)); let rot = +((Math.atan2(-u[1], u[0]) * 180) / Math.PI).toFixed(6); if (rot <= -90) rot += 180; if (rot > 90) rot -= 180;
-      const t = (rot * Math.PI) / 180, l1 = V2.add(d.e1, d.n, d.off), l2 = V2.add(d.e2, d.n, d.off);
-      return { e1: d.e1, e2: d.e2, l1, l2, rot: rot === 0 ? 0 : rot, m: V2.add([(l1[0] + l2[0]) / 2, (l1[1] + l2[1]) / 2], [-Math.sin(t), -Math.cos(t)], H * 0.9), flat: Math.abs(rot % 90) < 1e-3 };
-    };
     dims.forEach((d, i) => {
-      const q = dimPts(d), k = H * 0.6, ly = 'ARQ-COTA';
-      const w = (p, dx, dy) => [X(p[0] + dx), Y(p[1] + dy)], ext = (e, l) => line(ly, ...w(e, d.n[0] * k, d.n[1] * k), ...w(l, d.n[0] * k, d.n[1] * k));
+      const q = plan.dims[i], k = H * 0.6, ly = d.est ? 'ARQ-COTA-ESTIMADA' : 'ARQ-COTA';
+      const w = (p, dx, dy) => [X(p[0] + dx), Y(p[1] + dy)], ext = (e, l) => line(ly, ...w(e, q.n[0] * k, q.n[1] * k), ...w(l, q.n[0] * k, q.n[1] * k));
       block('*D' + (i + 1), ly, 1, () => {
         line(ly, ...w(q.l1, 0, 0), ...w(q.l2, 0, 0)); ext(q.e1, q.l1); ext(q.e2, q.l2);
         [q.l1, q.l2].forEach(p => line(ly, ...w(p, -H / 2, H / 2), ...w(p, H / 2, -H / 2)));
-        text(ly, X(q.m[0]), Y(q.m[1]), H, P.unit === 'm' ? fmt(d.len) : String(Math.round(d.len * K)), q.rot);
+        text(ly, X(q.m[0]), Y(q.m[1]), H, dimText(d), n(q.rot));
       });
     });
     g(0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES');
     solids(P).forEach(l => poly('ARQ-PAREDE', l.map(p => [X(p[0]), Y(p[1])])));
     P.ops.forEach(q => {
-      const w = P.walls.find(e => e.id === q.wall), l = P.lines[w.line], [lo, hi] = opSpan(P, q), mid = (lo + hi) / 2, v = l.axis === 'x', R = RG && RG.opPlace(q), deg = a => { const r = +((Math.atan2(-a[1], a[0]) * 180) / Math.PI).toFixed(6); return r <= -90 ? r + 180 : r > 90 ? r - 180 : r; };
-      const off = l.t / 2 + H * 1.2, side = q.kind === "door" ? -q.side : outSide(w, q), c = l.pos + side * off;
+      const w = P.walls.find(e => e.id === q.wall), l = P.lines[w.line], [lo, hi] = opSpan(P, q), mid = (lo + hi) / 2, v = l.axis === 'x', R = RG && RG.opPlace(q);
       const ly = q.kind === 'window' ? 'ARQ-JANELA' : 'ARQ-PORTA';
       if (q.kind === 'door') {
         const G = doorGeom(P, q), u = [G.u[0], -G.u[1]], m = [G.n[0], -G.n[1]], rot = (Math.atan2(u[1], u[0]) * 180) / Math.PI;
         g(0, 'INSERT', 8, ly, 2, pName(q), 10, X(G.h[0]), 20, Y(G.h[1]), 30, 0, 41, 1, 42, u[0] * m[1] - u[1] * m[0] > 0 ? 1 : -1, 43, 1, 50, n(rot));
       } else if (R && q.kind === 'window') { const f = v ? R.q : R.p, u = v ? [-R.u[0], -R.u[1]] : R.u; g(0, 'INSERT', 8, ly, 2, jName(q), 10, X(f[0]), 20, Y(f[1]), 30, 0, 50, n((Math.atan2(-u[1], u[0]) * 180) / Math.PI)); }
       else if (q.kind === 'window') g(0, 'INSERT', 8, ly, 2, jName(q), 10, X(v ? l.pos : lo), 20, Y(v ? hi : l.pos), 30, 0, 50, v ? 90 : 0);
-      if (R) { const z = V2.add(V2.add(R.p, R.u, q.w / 2), R.n, side * off); text(ly, X(z[0]), Y(z[1]), H * 0.8, names[q.id], n(deg(R.u))); } else text(ly, X(v ? c : mid), Y(v ? mid : c), H * 0.8, names[q.id], v ? 90 : 0);
+      const z = opTag(q); text(ly, X(z[0]), Y(z[1]), H * 0.8, names[q.id], n(z[2]));
     });
     dims.forEach((d, i) => {
-      const q = dimPts(d), m = q.m;
-      g(0, 'DIMENSION', 8, 'ARQ-COTA', 2, '*D' + (i + 1), 10, X(q.l2[0]), 20, Y(q.l2[1]), 30, 0, 11, X(m[0]), 21, Y(m[1]), 31, 0, 70, q.flat ? 0 : 1, 3, 'STANDARD',
+      const q = plan.dims[i], m = q.m;
+      g(0, 'DIMENSION', 8, d.est ? 'ARQ-COTA-ESTIMADA' : 'ARQ-COTA', 2, '*D' + (i + 1), 10, X(q.l2[0]), 20, Y(q.l2[1]), 30, 0, 11, X(m[0]), 21, Y(m[1]), 31, 0, 70, (q.flat ? 0 : 1) + (q.at === 0.5 ? 0 : 128), 3, 'STANDARD', ...(d.est ? [1, '%%p<>'] : []),
         13, X(q.e1[0]), 23, Y(q.e1[1]), 33, 0, 14, X(q.e2[0]), 24, Y(q.e2[1]), 34, 0, ...(q.flat ? [50, q.rot] : []));
     });
     const arrow = (ly, pts, dx = 0) => { for (let i = 1; i < pts.length; i++) line(ly, X(pts[i - 1][0] + dx), Y(pts[i - 1][1]), X(pts[i][0] + dx), Y(pts[i][1]));
       const [a, b] = pts.slice(-2), t = Math.atan2(b[1] - a[1], b[0] - a[0]); for (const q of [2.6, -2.6]) line(ly, X(b[0] + dx), Y(b[1]), X(b[0] + dx + H * 1.2 * Math.cos(t + q)), Y(b[1] + H * 1.2 * Math.sin(t + q))); };
-    stairs.forEach((s, i) => { const b = stairPlace(P, s), q = b.arrow[0], q2 = b.arrow[1], v = Math.abs(q2[0] - q[0]) < Math.abs(q2[1] - q[1]);
+    stairs.forEach((s, i) => { const b = stairPlace(P, s);
       b.lines.forEach(l => line('ARQ-ESCADA', X(l[0]), Y(l[1]), X(l[2]), Y(l[3]))); b.circles.forEach(c => g(0, 'CIRCLE', 8, 'ARQ-ESCADA', 10, X(c[0]), 20, Y(c[1]), 30, 0, 40, D(c[2]))); arrow('ARQ-ESCADA', b.arrow);
-      const m = s.type === 'caracol' ? [(b.x0 + b.x1) / 2, b.y1 + H * 1.2] : [q[0] + Math.sign(q2[0] - q[0]) * (v ? 0 : H * 4) + (v ? H : 0), q[1] + Math.sign(q2[1] - q[1]) * (v ? H * 4 : 0) - (v ? 0 : H)];
-      text('ARQ-ESCADA', X(m[0]), Y(m[1]), H * 0.9, 'E' + (i + 1) + ' SOBE', v && s.type !== 'caracol' ? 90 : 0); });
+      const z = stairTag(s); text('ARQ-ESCADA', X(z[0]), Y(z[1]), H * 0.9, 'E' + (i + 1) + ' SOBE', z[2]); });
     if (roofs.length) {
       const XR = v => X(v + shift), ly = 'ARQ-TELHADO', bot = Math.max(y1, ...roofs.map(r => r.box[3]));
       solids(P).forEach(l => poly('ARQ-TELHADO-PAREDE', l.map(p => [XR(p[0]), Y(p[1])])));
@@ -1003,15 +1043,12 @@
       let ry = bot + 1.6; const rr = (s, k = 1, l = 'ARQ-TEXTO') => { text(l, XR(x0), Y(ry), H * k, s, 0, false); ry += H * 1.9 * k; };
       rr('PLANTA DE COBERTURA', 1.4); rr('ESCALA 1/' + P.scale + ' - BEIRAIS NA MESMA ALTURA');
       roofs.forEach((r, i) => { const sum = k => r.edges.filter(e => e.kind === k).reduce((t, e) => t + e.len, 0), c = sum('cumeeira'), h = sum('espigao');
-        rr('T' + (i + 1) + ': ' + r.faces.length + (r.faces.length > 1 ? ' águas' : ' água') + ', área inclinada ' + fmt(r.area) + ' m², altura ' + fmt(r.height) + ' m' + (c ? ', cumeeira ' + fmt(c) + ' m' : '') + (h ? ', espigões ' + fmt(h) + ' m' : '')); });
+        rr('T' + (i + 1) + ': ' + r.faces.length + (r.faces.length > 1 ? ' águas' : ' água') + ', área inclinada ' + (A.missing.length ? '%%p' : '') + fmt(r.area) + ' m², altura ' + fmt(r.height) + ' m' + (c ? ', cumeeira ' + fmt(c) + ' m' : '') + (h ? ', espigões ' + fmt(h) + ' m' : '')); });
       if (roofsCross(P)) rr('ATENÇÃO: telhados se cruzam; encontros (rincões) e áreas não foram ajustados', 1, 'ARQ-PENDENCIA');
     }
-    T.rooms.forEach((r, i) => {
-      const l = labels[r.r] || {};
-      text('ARQ-TEXTO', X(r.cx), Y(r.cy - H * 1.6), H * 1.2, (l.name || 'Cômodo ' + (i + 1)).toUpperCase());
-      text('ARQ-TEXTO', X(r.cx), Y(r.cy), H * 0.9, 'A = ' + fmt(r.area) + ' m²');
-      text('ARQ-TEXTO', X(r.cx), Y(r.cy + H * 1.4), H * 0.9, 'PD = ' + fmt(l.ceil || P.ceil));
-      if (A.skew.some(e => e.r === r.r)) text('ARQ-PENDENCIA', X(r.cx), Y(r.cy + H * 2.9), H * 0.9, 'CONFERIR ESQUADRO');
+    T.rooms.forEach(r => {
+      const L = roomText(r), z = plan.rooms[r.r], h = H * z.k, dy = [-1.45, 0.15, 1.55, 3.05], up = L.length > 3 ? 0.75 : 0;
+      L.forEach(([t, f], i) => { const d = (dy[i] - up) * h; text(i === 3 ? 'ARQ-PENDENCIA' : i === 1 && est(r) ? 'ARQ-COTA-ESTIMADA' : 'ARQ-TEXTO', X(z.x + (z.rot ? d : 0)), Y(z.y + (z.rot ? 0 : d)), h * f, t, z.rot); });
     });
     let ty = y1 + 1.6; const row = (s, k = 1, ly = 'ARQ-TEXTO') => { text(ly, X(x0), Y(ty), H * k, s, 0, false); ty += H * 1.9 * k; };
     row(P.name.toUpperCase(), 1.4); if (P.addr) row(P.addr);
@@ -1027,7 +1064,8 @@
     if (bent) { ty += H; row('CÔMODOS COM PAREDE INCLINADA: FORMATO DEFINIDO PELOS LADOS E DIAGONAIS MEDIDOS'); }
     tilts.forEach(t => { const l = P.lines[t.line], v = l.axis === 'x', a = pos(P, t.a), b = pos(P, t.b); line('ARQ-PENDENCIA', X(v ? l.pos : a), Y(v ? a : l.pos), X(v ? l.pos : b), Y(v ? b : l.pos)); });
     if (!A.done || tilts.length) { ty += H; row('ATENÇÃO: LEVANTAMENTO COM PENDÊNCIAS', 1.2, 'ARQ-PENDENCIA');
-      if (A.missing.length) row(A.missing.length + ' medida(s) estimada(s) pelo croqui', 1, 'ARQ-PENDENCIA');
+      if (!P.meas.length) row('NENHUMA MEDIDA FEITA: DESENHO SEM ESCALA REAL', 1, 'ARQ-PENDENCIA');
+      if (A.missing.length) { row(A.missing.length + ' medida(s) a fazer', 1, 'ARQ-PENDENCIA'); row('Cotas e áreas com %%p e nesta cor são estimadas pelo croqui', 1, 'ARQ-COTA-ESTIMADA'); }
       if (A.conflicts.length) row(A.conflicts.length + ' conferência(s) que não fecham', 1, 'ARQ-PENDENCIA');
       if (A.opsPending.length) row(A.opsPending.length + ' abertura(s) sem posição confirmada', 1, 'ARQ-PENDENCIA');
       A.skew.forEach(e => { const i = T.rooms.findIndex(r => r.r === e.r); row(((labels[e.r] || {}).name || 'Cômodo ' + (i + 1)) + ': ' + ({ skew: 'fora de esquadro, diagonais com ' + fmt(Math.abs(e.gap)) + ' m de diferença', off1: 'uma diagonal não bate com os lados (' + fmt(Math.abs(e.gap)) + ' m)', sides: 'diagonais iguais, mas não batem com os lados (' + fmt(Math.abs(e.gap)) + ' m)' }[e.state]) + ' - desenhado a 90 graus', 1, 'ARQ-PENDENCIA'); });
@@ -1059,5 +1097,5 @@
   }
 
   return { newProject, clone, topology, analyze, setMeasure, removeMeasure, setThickness, addStroke, eraseSegment, addOpening, opSpan, opRefs, opFits, opNames,
-    roomLabels, centroid, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, toggleTilt, tiltState, view, geo, STAIR, draftStair, stairPlace, stairRefs, stairFits, stairInfo, stairK, saveStair, removeStair, SIDES, draftRoof, roofPreset, roofGeom, roof3D, roofsCross, saveRoof, removeRoof, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
+    roomLabels, centroid, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, boxAt, hitBox, inRegion, toggleTilt, tiltState, view, geo, STAIR, draftStair, stairPlace, stairRefs, stairFits, stairInfo, stairK, saveStair, removeStair, SIDES, draftRoof, roofPreset, roofGeom, roof3D, roofsCross, saveRoof, removeRoof, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
 });

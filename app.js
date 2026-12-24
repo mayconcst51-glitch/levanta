@@ -9,7 +9,7 @@
     door: ic('<path d="M4 20V5M4 5a15 15 0 0115 15M2 20h20"/>'), window: ic('<path d="M3 8h18v8H3zM3 12h18"/>'), gap: ic('<path d="M3 8h5v8H3M21 8h-5v8h5"/>'), tilt: ic('<path d="M5 21L14 3M10 21L19 3M3 21h18"/>'), stair: ic('<path d="M3 20h5v-5h5v-5h5V5h3"/>'), roof: ic('<path d="M2 13L12 4l10 9M6 10v10h12V10"/>'), turn: ic('<path d="M19 12a7 7 0 11-2-5M18 3v4h-4"/>'), erase: ic('<path d="M5 14L14 5l6 6-8 8H8z"/><path d="M10 9l6 6"/>') };
   const COL = { ink: '#10231f', mute: '#5a6b66', go: '#0a7a5c', warn: '#9a4a00', bad: '#b3192b', win: '#0b5cad', roof: '#a8431b' };
 
-  let P = null, T, A, W = null, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], stroke = null, focus = null, walk = false, draft = null;
+  let P = null, T, A, W = null, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], boxes = [], hidden = 0, stroke = null, focus = null, walk = false, draft = null;
   const cv = $('#cv'), g = cv.getContext('2d');
 
   /* ---------- Armazenamento ---------- */
@@ -56,11 +56,10 @@
   function size() { const r = $('#stage').getBoundingClientRect(), d = window.devicePixelRatio || 1; CW = r.width; CH = r.height; cv.width = CW * d; cv.height = CH * d; g.setTransform(d, 0, 0, d, 0, 0); }
   function bounds() { if (W) { const q = W.segs.flatMap(s => [s.p, s.q]), x = q.map(p => p[0]), y = q.map(p => p[1]); return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]; } const l = Object.values(P.lines), x = l.filter(e => e.axis === 'x').map(e => e.pos), y = l.filter(e => e.axis === 'y').map(e => e.pos); return x.length && y.length ? [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)] : null; }
   function fit() { const b = bounds(); if (!b) { V = { k: CW / 11, x: CW / 22, y: CW / 22 + 30 }; return; }
-    const m = 56, k = Math.min((CW - 2 * m) / Math.max(1, b[2] - b[0]), (CH - 2 * m) / Math.max(1, b[3] - b[1]), 160);
-    V = { k, x: CW / 2 - ((b[0] + b[2]) / 2) * k, y: CH / 2 - ((b[1] + b[3]) / 2) * k }; }
+    const m = 56, k = Math.min((CW - 2 * m) / Math.max(1, b[2] - b[0]), (CH - 2 * m - 28) / Math.max(1, b[3] - b[1]), 160);
+    V = { k, x: CW / 2 - ((b[0] + b[2]) / 2) * k, y: CH / 2 + 14 - ((b[1] + b[3]) / 2) * k }; }
   /* Pontas do lado medido, na face da parede, e a normal para dentro do espaço. */
   const runEnds = r => { if (W) return W.runEnds(r); const l = P.lines[r.line], c = l.pos + (r.side * l.t) / 2, a = P.lines[r.p].pos - r.sp * P.lines[r.p].t / 2, b = P.lines[r.q].pos + r.sq * P.lines[r.q].t / 2; return r.axis === 'x' ? [[a, c], [b, c]] : [[c, a], [c, b]]; };
-  const runPt = r => { if (W) { const [a, b] = W.runEnds(r); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; } const l = P.lines[r.line], c = l.pos + (r.side * l.t) / 2, m = (P.lines[r.p].pos + P.lines[r.q].pos) / 2; return r.axis === 'x' ? [m, c] : [c, m]; };
   function chip(s, x, y, rot, st, key) {
     g.save(); g.translate(x, y); if (rot) g.rotate(rot);
     g.font = `${st === 'derived' ? 500 : 650} 13px system-ui,sans-serif`; const w = g.measureText(s).width + 12;
@@ -71,8 +70,30 @@
     g.fillStyle = f ? '#fff' : bad ? COL.bad : st === 'missing' ? COL.warn : st === 'derived' ? COL.mute : COL.ink; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(s, 0, 0.5); g.restore();
     hits.push({ t: 'run', key, x, y, w: Math.max(40, Math.abs(rot) > 0.8 ? 20 : w), h: Math.max(36, Math.abs(rot) > 0.8 ? w : 20) });
   }
+  const world = b => [wx(b[0]), wy(b[1]), wx(b[2]), wy(b[3])];
+  /* Lugares possíveis para a medida de um lado: ao longo dele e mais perto ou mais longe da parede. */
+  function chipSpots(r) {
+    const s = A.state[r.key], len = C.runLength(P, r), px = len * V.k, f = r.key === focus; if (!f && px < (s === 'derived' ? 60 : 30)) { if (s !== 'derived') hidden++; return null; }
+    const m = A.byKey[r.key], str = m ? C.fmt(m.val) + (m.mode === 'axis' ? ' eixo' : '') : (s === 'missing' ? '± ' : '= ') + C.fmt(len);
+    g.font = `${s === 'derived' ? 500 : 650} 13px system-ui,sans-serif`; const w = g.measureText(str).width + 12, h = s === 'derived' ? 16 : 20, out = r.region === T.outer, base = out ? 24 : 15;
+    const [a, b] = runEnds(r), t = r.axis === 'x' ? Math.atan2(b[1] - a[1], b[0] - a[0]) : Math.atan2(a[1] - b[1], a[0] - b[0]), spots = [];
+    for (const o of [0, 8, 18, 30]) for (const at of [0.5, 0.36, 0.64, 0.22, 0.78]) { const X = sx(a[0] + (b[0] - a[0]) * at) - Math.sin(t) * r.side * (base + o), Y = sy(a[1] + (b[1] - a[1]) * at) + Math.cos(t) * r.side * (base + o), box = C.boxAt(X, Y, w + 2, h + 2, t);
+      spots.push({ X, Y, t, box, fits: C.inRegion(T, world(box), r.region) }); }
+    return { r, s, px, str, spots };
+  }
+  function drawRoom(r, l, i, soft) {
+    const est = r.keys.some(k => A.state[k] === 'missing'), n = l.name || 'Cômodo ' + (i + 1), ar = (est ? '± ' : '') + C.fmt(r.area) + ' m²', Q = [r.bb[0], r.bb[1], r.bb[2], r.bb[3]]; let best = null;
+    for (const k of [1, 0.85, 0.7]) for (const rot of [0, 1]) { g.font = `650 ${14 * k}px system-ui,sans-serif`; let w = g.measureText(n).width; g.font = `650 ${13 * k}px system-ui,sans-serif`; w = Math.max(w, g.measureText(ar).width) + 4;
+      const at = [[r.cx, r.cy]]; for (const a of [0.5, 0.35, 0.65, 0.2, 0.8]) for (const b of [0.5, 0.35, 0.65, 0.2, 0.8]) at.push([Q[0] + (Q[2] - Q[0]) * a, Q[1] + (Q[3] - Q[1]) * b]);
+      for (const [x, y] of at) { const X = sx(x), Y = sy(y), box = C.boxAt(X, Y, w, 34 * k, rot ? -Math.PI / 2 : 0); if (!C.inRegion(T, world(box), r.r, 0.02) || boxes.some(b => C.hitBox(b, box))) continue;
+        const c = (1 - k) * 60 + rot * 12 + soft.filter(b => C.hitBox(b, box)).length * 20 + Math.hypot(X - sx(r.cx), Y - sy(r.cy)) / 12; if (!best || c < best.c) best = { c, X, Y, k, rot, box }; } }
+    hits.push({ t: 'room', r, x: best ? best.X : sx(r.cx), y: best ? best.Y : sy(r.cy), w: 80, h: 40 });
+    if (!best) return; const { X, Y, k, rot } = best; boxes.push(best.box); g.save(); g.translate(X, Y); if (rot) g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = l.name ? COL.ink : COL.mute; g.font = `650 ${14 * k}px system-ui,sans-serif`; g.fillText(n, 0, -8 * k); g.font = `${est ? 650 : 400} ${13 * k}px system-ui,sans-serif`; g.fillStyle = est ? COL.warn : COL.mute; g.fillText(ar, 0, 9 * k); g.restore();
+  }
+  const runPt = r => { const [a, b] = runEnds(r); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
   function draw() {
-    if (!P) return; hits = []; g.clearRect(0, 0, CW, CH);
+    if (!P) return; hits = []; boxes = []; hidden = 0; g.clearRect(0, 0, CW, CH);
     g.lineWidth = 1; g.strokeStyle = '#e6ece8'; const st = V.k < 14 ? 5 : 1;
     g.beginPath(); for (let x = Math.ceil(wx(0) / st) * st; sx(x) < CW; x += st) { g.moveTo(sx(x), 0); g.lineTo(sx(x), CH); } for (let y = Math.ceil(wy(0) / st) * st; sy(y) < CH; y += st) { g.moveTo(0, sy(y)); g.lineTo(CW, sy(y)); } g.stroke();
     if (P.walls.length && (tool === 'roof' || (draft && draft.roof))) drawRoofs();
@@ -92,30 +113,28 @@
           g.setLineDash(o.kind === 'gap' ? [4, 4] : []); g.strokeRect(...R); g.setLineDash([]);
           if (o.kind === 'window') { g.beginPath(); if (v) { g.moveTo(sx(l.pos), sy(lo)); g.lineTo(sx(l.pos), sy(hi)); } else { g.moveTo(sx(lo), sy(l.pos)); g.lineTo(sx(hi), sy(l.pos)); } g.stroke(); } }
         const [X, Y] = opMid(o).map((c, i) => (i ? sy(c) : sx(c)));
-        g.font = '650 12px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText(names[o.id], X, Y); g.fillStyle = col; g.fillText(names[o.id], X, Y);
+        g.font = '650 12px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText(names[o.id], X, Y); g.fillStyle = col; g.fillText(names[o.id], X, Y); boxes.push(C.boxAt(X, Y, g.measureText(names[o.id]).width + 2, 16));
         const len = Math.max(36, o.w * V.k); hits.push({ t: 'op', id: o.id, x: X, y: Y, w: v ? 36 : len, h: v ? len : 36 });
       });
       const lab = C.roomLabels(P, T);
-      T.rooms.forEach((r, i) => { const w = (r.bb[2] - r.bb[0]) * V.k, X = sx(r.cx), Y = sy(r.cy); if (w < 54) return; const l = lab[r.r] || {};
-        g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = l.name ? COL.ink : COL.mute; g.font = '650 14px system-ui,sans-serif'; g.fillText(l.name || 'Cômodo ' + (i + 1), X, Y - 8, w - 40);
-        const est = r.keys.some(k => A.state[k] === 'missing'); g.font = '13px system-ui,sans-serif'; g.fillStyle = COL.mute; g.fillText((est ? '± ' : '') + C.fmt(r.area) + ' m²', X, Y + 9, w - 40);
-        hits.push({ t: 'room', r, x: X, y: Y, w: 80, h: 40 }); });
+      const chips = T.runs.map(r => chipSpots(r)).filter(Boolean), first = chips.filter(c => c.s !== 'derived').map(c => c.spots[0].box).concat(hits.filter(h => h.t === 'stair').map(h => C.boxAt(h.x, h.y, h.w, h.h)));
+      T.rooms.forEach((r, i) => drawRoom(r, lab[r.r] || {}, i, first));
       A.square.forEach(o => o.d.forEach((d, i) => { if (!d) return; const f = focus === 'diag:' + o.r + ':' + i; if (!f && d.val == null) return;
         g.strokeStyle = f ? '#e0701a' : A.skew.includes(o) ? COL.bad : COL.go; g.lineWidth = f ? 5 : 1.4; g.setLineDash(f ? [] : [7, 6]); g.beginPath(); g.moveTo(sx(d.p[0]), sy(d.p[1])); g.lineTo(sx(d.q[0]), sy(d.q[1])); g.stroke(); g.setLineDash([]); }));
-      T.runs.slice().sort((a, b) => (a.key === focus) - (b.key === focus)).forEach(r => {
-        const s = A.state[r.key], len = C.runLength(P, r), px = len * V.k; if (px < 44 && r.key !== focus) return; if (s === 'derived' && px < 60 && r.key !== focus) return;
-        const [x, y] = runPt(r), off = r.region === T.outer ? 24 : 15, m = A.byKey[r.key];
-        const [a, b] = runEnds(r), t = r.axis === 'x' ? Math.atan2(b[1] - a[1], b[0] - a[0]) : Math.atan2(a[1] - b[1], a[0] - b[0]), X = sx(x) - Math.sin(t) * r.side * off, Y = sy(y) + Math.cos(t) * r.side * off;
-        if (r.key === focus) { g.strokeStyle = '#e0701a'; g.lineWidth = 6; g.beginPath(); g.moveTo(sx(a[0]), sy(a[1])); g.lineTo(sx(b[0]), sy(b[1])); g.stroke(); }
-        chip(m ? C.fmt(m.val) + (m.mode === 'axis' ? ' eixo' : '') : (s === 'missing' ? '± ' : '= ') + C.fmt(len), X, Y, t, s, r.key);
-      });
+      /* Quem importa mais escolhe o lugar primeiro; o que não cabe sem encostar em outro texto espera a aproximação. */
+      const rank = c => (c.r.key === focus ? 0 : c.s === 'derived' ? 2 : 1);
+      chips.sort((a, b) => rank(a) - rank(b) || a.px - b.px).forEach(c => { const f = c.r.key === focus, q = c.spots.find(q => q.fits && !boxes.some(b => C.hitBox(b, q.box))) || (f ? c.spots[0] : null);
+        if (!q) { if (c.s !== 'derived') hidden++; return; } boxes.push(q.box); c.q = q; });
+      chips.filter(c => c.q).reverse().forEach(({ r, q, s, str }) => {
+        if (r.key === focus) { const [a, b] = runEnds(r); g.strokeStyle = '#e0701a'; g.lineWidth = 6; g.beginPath(); g.moveTo(sx(a[0]), sy(a[1])); g.lineTo(sx(b[0]), sy(b[1])); g.stroke(); }
+        chip(str, q.X, q.Y, q.t, s, r.key); });
     }
     if (stroke && tool === 'roof') { const a = stroke[0], b = stroke[stroke.length - 1]; g.strokeStyle = COL.roof; g.lineWidth = 2; g.setLineDash([8, 6]); g.strokeRect(sx(a.x), sy(a.y), (b.x - a.x) * V.k, (b.y - a.y) * V.k); g.setLineDash([]); }
     else if (stroke) { g.strokeStyle = COL.go; g.lineWidth = 5; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); stroke.forEach((p, i) => (i ? g.lineTo(sx(p.x), sy(p.y)) : g.moveTo(sx(p.x), sy(p.y)))); g.stroke(); }
-    $('#hint').textContent = draft ? '' : HINT();
+    $('#hint').textContent = draft ? '' : hidden && tool === 'pan' && !stroke ? 'Aproxime para ver todas as cotas.' : HINT();
   }
   function arrowHead(a, b) { const t = Math.atan2(b[1] - a[1], b[0] - a[0]); g.beginPath(); for (const q of [2.6, -2.6]) { g.moveTo(...b); g.lineTo(b[0] + 9 * Math.cos(t + q), b[1] + 9 * Math.sin(t + q)); } g.stroke(); }
-  const tag = (s, x, y, col) => { g.font = '650 12px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText(s, x, y); g.fillStyle = col; g.fillText(s, x, y); };
+  const tag = (s, x, y, col) => { g.font = '650 12px system-ui,sans-serif'; boxes.push(C.boxAt(x, y, g.measureText(s).width + 2, 13)); g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText(s, x, y); g.fillStyle = col; g.fillText(s, x, y); };
   function drawStair(s, i, on) {
     const b = C.stairPlace(P, s), col = !C.stairFits(P, s) ? COL.bad : on ? '#e0701a' : COL.mute, S = p => [sx(p[0]), sy(p[1])];
     g.fillStyle = on ? 'rgba(255,237,214,.7)' : 'rgba(238,242,239,.8)'; if (s.type !== 'L' && s.type !== 'U') { g.beginPath(); if (b.circles.length) g.arc(...S(b.circles[0]), b.circles[0][2] * V.k, 0, 7); else g.rect(sx(b.x0), sy(b.y0), (b.x1 - b.x0) * V.k, (b.y1 - b.y0) * V.k); g.fill(); }
@@ -140,7 +159,7 @@
 
   function paintStatus() {
     if (tool === 'roof' && (P.roofs || []).length) { const L = P.roofs.map(r => C.roofGeom(P, r)), x = C.roofsCross(P), s = $('#status'); s.className = 'status' + (x ? ' warn' : '');
-      s.innerHTML = `<div class="txt">Telhado: ${C.fmt(L.reduce((t, r) => t + r.area, 0))} m²<small>${x ? 'Os telhados se cruzam e a área conta a mais. Se só se encostam, use beiral 0 nesse lado.' : 'Área inclinada, com beirais.'}</small></div><button class="btn" id="sGo">Ver em 3D</button>`; $('#sGo').onclick = view3D; return; }
+      s.innerHTML = `<div class="txt">Telhado: ${A.missing.length ? '± ' : ''}${C.fmt(L.reduce((t, r) => t + r.area, 0))} m²<small>${x ? 'Os telhados se cruzam e a área conta a mais. Se só se encostam, use beiral 0 nesse lado.' : 'Área inclinada, com beirais.'}</small></div><button class="btn" id="sGo">Ver em 3D</button>`; $('#sGo').onclick = view3D; return; }
     const s = $('#status'), n = A.missing.length, m = A.opsPending.length; let c = '', t, sub = '', b = '';
     if (!P.walls.length) t = 'Croqui vazio';
     else if (A.conflicts.length) { c = 'bad'; const k = A.conflicts[0]; t = k.never ? 'As medidas não formam o cômodo' : `Não fecha: ${gap(k.gap)} de diferença`; sub = plural(A.conflicts.length, 'conferência para rever', 'conferências para rever'); b = 'Ver medidas'; }
@@ -344,7 +363,7 @@
     const nr = q => { const t = $(q).value.trim().replace(',', '.'); return /^\d+(\.\d*)?$/.test(t) ? +t : NaN; }, on = () => C.SIDES.filter(k => r.s[k].i > 0);
     const put = skip => { const a = on(), I = a.map(k => pct(r.s[k].i)), B = C.SIDES.map(k => C.fmt(r.s[k].b)), one = l => (l.every(v => v === l[0]) ? l[0] : ''); const set = (id, v) => { if (id !== skip) $('#' + id).value = v; };
       set('ti', one(I)); set('tb', one(B)); $('#ti').placeholder = $('#tb').placeholder = 'diferentes'; C.SIDES.forEach(k => { set('i' + k, pct(r.s[k].i)); set('b' + k, C.fmt(r.s[k].b)); }); };
-    const show = () => { draft = { roof: r }; const G = on().length ? C.roofGeom(P, r) : null, c = G ? G.edges.filter(e => e.kind === 'cumeeira').reduce((t, e) => t + e.len, 0) : 0; $('#tI').innerHTML = G ? `Área inclinada <b>${C.fmt(G.area)} m²</b>; altura ${C.fmt(G.height)} m acima do beiral${c ? `; cumeeira ${C.fmt(c)} m` : ''}.` : 'Escolha pelo menos uma água.';
+    const show = () => { draft = { roof: r }; const G = on().length ? C.roofGeom(P, r) : null, c = G ? G.edges.filter(e => e.kind === 'cumeeira').reduce((t, e) => t + e.len, 0) : 0; $('#tI').innerHTML = G ? `Área inclinada <b>${A.missing.length ? '± ' : ''}${C.fmt(G.area)} m²</b>; altura ${C.fmt(G.height)} m acima do beiral${c ? `; cumeeira ${C.fmt(c)} m` : ''}.` : 'Escolha pelo menos uma água.';
       $('#tE').hidden = !err; $('#tE').textContent = err; el.querySelectorAll('[data-n]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.n === on().length)); if (!G) draft = null; draw(); };
     el.querySelectorAll('[data-n]').forEach(b => (b.onclick = () => { err = ''; r = C.roofPreset(P, r, +b.dataset.n); put(); show(); }));
     $('#tV').onclick = () => { const s = r.s; r.s = { right: s.top, bottom: s.right, left: s.bottom, top: s.left }; put(); show(); };
