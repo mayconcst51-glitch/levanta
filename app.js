@@ -6,10 +6,10 @@
   const I = { back: ic('<path d="M15 5l-7 7 7 7"/>'), undo: ic('<path d="M8 5L4 9l4 4"/><path d="M4 9h10a6 6 0 010 12h-3"/>'), redo: ic('<path d="M16 5l4 4-4 4"/><path d="M20 9H10a6 6 0 000 12h3"/>'),
     x: ic('<path d="M6 6l12 12M18 6L6 18"/>'), fit: ic('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'), del: ic('<path d="M9 6h11v12H9l-6-6z"/><path d="M12 10l4 4M16 10l-4 4"/>'),
     draw: ic('<path d="M4 20l1-5L16 4l4 4L9 19z"/>'), pan: ic('<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>'),
-    door: ic('<path d="M4 20V5M4 5a15 15 0 0115 15M2 20h20"/>'), window: ic('<path d="M3 8h18v8H3zM3 12h18"/>'), gap: ic('<path d="M3 8h5v8H3M21 8h-5v8h5"/>'), tilt: ic('<path d="M5 21L14 3M10 21L19 3M3 21h18"/>'), erase: ic('<path d="M5 14L14 5l6 6-8 8H8z"/><path d="M10 9l6 6"/>') };
-  const COL = { ink: '#10231f', mute: '#5a6b66', go: '#0a7a5c', warn: '#9a4a00', bad: '#b3192b', win: '#0b5cad' };
+    door: ic('<path d="M4 20V5M4 5a15 15 0 0115 15M2 20h20"/>'), window: ic('<path d="M3 8h18v8H3zM3 12h18"/>'), gap: ic('<path d="M3 8h5v8H3M21 8h-5v8h5"/>'), tilt: ic('<path d="M5 21L14 3M10 21L19 3M3 21h18"/>'), stair: ic('<path d="M3 20h5v-5h5v-5h5V5h3"/>'), roof: ic('<path d="M2 13L12 4l10 9M6 10v10h12V10"/>'), turn: ic('<path d="M19 12a7 7 0 11-2-5M18 3v4h-4"/>'), erase: ic('<path d="M5 14L14 5l6 6-8 8H8z"/><path d="M10 9l6 6"/>') };
+  const COL = { ink: '#10231f', mute: '#5a6b66', go: '#0a7a5c', warn: '#9a4a00', bad: '#b3192b', win: '#0b5cad', roof: '#a8431b' };
 
-  let P = null, T, A, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], stroke = null, focus = null, walk = false;
+  let P = null, T, A, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], stroke = null, focus = null, walk = false, draft = null;
   const cv = $('#cv'), g = cv.getContext('2d');
 
   /* ---------- Armazenamento ---------- */
@@ -47,7 +47,7 @@
         if (db.all().some(q => q.id === p.id)) { p.id = C.newProject().id; p.name += ' (cópia)'; } db.put(p); open(p); } catch (e) { toast('Esse arquivo não é um backup válido do Levanta.'); } }; f.click(); };
   }
   const plural = (n, a, b) => n + ' ' + (n === 1 ? a : b);
-  function summary(a, p) { if (!p.walls.length) return 'vazio'; if (a.conflicts.length) return 'há medidas que não fecham'; const n = a.missing.length + a.opsPending.length; return n ? plural(n, 'pendência', 'pendências') : a.loose ? 'paredes soltas' : a.skew.length ? 'conferir esquadro' : 'completo'; }
+  function summary(a, p) { if (!p.walls.length) return 'vazio'; if (a.conflicts.length) return 'há medidas que não fecham'; const n = a.missing.length + a.opsPending.length; return n ? plural(n, 'pendência', 'pendências') : a.loose ? 'paredes soltas' : a.stairBad.length ? 'conferir escada' : a.skew.length ? 'conferir esquadro' : 'completo'; }
   function open(p) { P = p; undo = []; redo = []; tool = p.walls.length ? 'pan' : 'draw'; $('#home').hidden = true; $('#editor').hidden = false; tools(); size(); fit(); refresh(); }
 
   /* ---------- Desenho ---------- */
@@ -73,9 +73,12 @@
     if (!P) return; hits = []; g.clearRect(0, 0, CW, CH);
     g.lineWidth = 1; g.strokeStyle = '#e6ece8'; const st = V.k < 14 ? 5 : 1;
     g.beginPath(); for (let x = Math.ceil(wx(0) / st) * st; sx(x) < CW; x += st) { g.moveTo(sx(x), 0); g.lineTo(sx(x), CH); } for (let y = Math.ceil(wy(0) / st) * st; sy(y) < CH; y += st) { g.moveTo(0, sy(y)); g.lineTo(CW, sy(y)); } g.stroke();
-    if (P.walls.length) {
+    if (P.walls.length && (tool === 'roof' || (draft && draft.roof))) drawRoofs();
+    else if (P.walls.length) {
       g.fillStyle = COL.ink; g.beginPath(); C.solids(P).forEach(l => { l.forEach((p, i) => (i ? g.lineTo(sx(p[0]), sy(p[1])) : g.moveTo(sx(p[0]), sy(p[1])))); g.closePath(); }); g.fill('evenodd');
       g.strokeStyle = '#ffa64d'; g.lineWidth = 3; g.setLineDash([9, 6]); (P.tilts || []).forEach(t => { const l = P.lines[t.line], v = l.axis === 'x', a = P.lines[t.a].pos, b = P.lines[t.b].pos; g.beginPath(); g.moveTo(sx(v ? l.pos : a), sy(v ? a : l.pos)); g.lineTo(sx(v ? l.pos : b), sy(v ? b : l.pos)); g.stroke(); }); g.setLineDash([]);
+      const ST = (P.stairs || []).slice(); if (draft && draft.stair) { const i = ST.findIndex(s => s.id === draft.stair.id); if (i < 0) ST.push(draft.stair); else ST[i] = draft.stair; }
+      ST.forEach((s, i) => drawStair(s, i, draft && draft.stair === s));
       const names = C.opNames(P);
       P.ops.forEach(o => {
         const w = P.walls.find(e => e.id === o.wall), l = P.lines[w.line], [lo, hi] = C.opSpan(P, o), v = l.axis === 'x', h = l.t / 2, col = !o.ok ? COL.warn : o.kind === 'window' ? COL.win : COL.go;
@@ -105,31 +108,56 @@
         chip(m ? C.fmt(m.val) + (m.mode === 'axis' ? ' eixo' : '') : (s === 'missing' ? '± ' : '= ') + C.fmt(len), X, Y, r.axis === 'y', s, r.key);
       });
     }
-    if (stroke) { g.strokeStyle = COL.go; g.lineWidth = 5; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); stroke.forEach((p, i) => (i ? g.lineTo(sx(p.x), sy(p.y)) : g.moveTo(sx(p.x), sy(p.y)))); g.stroke(); }
-    $('#hint').textContent = HINT();
+    if (stroke && tool === 'roof') { const a = stroke[0], b = stroke[stroke.length - 1]; g.strokeStyle = COL.roof; g.lineWidth = 2; g.setLineDash([8, 6]); g.strokeRect(sx(a.x), sy(a.y), (b.x - a.x) * V.k, (b.y - a.y) * V.k); g.setLineDash([]); }
+    else if (stroke) { g.strokeStyle = COL.go; g.lineWidth = 5; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); stroke.forEach((p, i) => (i ? g.lineTo(sx(p.x), sy(p.y)) : g.moveTo(sx(p.x), sy(p.y)))); g.stroke(); }
+    $('#hint').textContent = draft ? '' : HINT();
   }
-  const HINT = () => (!P.walls.length ? 'Risque o contorno da casa com o dedo, em traços retos.' : { draw: 'Risque as paredes. Dois dedos movem e ampliam.', pan: '', door: 'Toque na parede onde fica a porta.', window: 'Toque na parede onde fica a janela.', gap: 'Toque na parede onde fica o vão.', tilt: 'Toque na parede que é inclinada na obra.', erase: 'Toque no trecho que quer apagar.' }[tool]);
+  function arrowHead(a, b) { const t = Math.atan2(b[1] - a[1], b[0] - a[0]); g.beginPath(); for (const q of [2.6, -2.6]) { g.moveTo(...b); g.lineTo(b[0] + 9 * Math.cos(t + q), b[1] + 9 * Math.sin(t + q)); } g.stroke(); }
+  const tag = (s, x, y, col) => { g.font = '650 12px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText(s, x, y); g.fillStyle = col; g.fillText(s, x, y); };
+  function drawStair(s, i, on) {
+    const b = C.stairPlace(P, s), col = !C.stairFits(P, s) ? COL.bad : on ? '#e0701a' : COL.mute, S = p => [sx(p[0]), sy(p[1])];
+    g.fillStyle = on ? 'rgba(255,237,214,.7)' : 'rgba(238,242,239,.8)'; if (s.type !== 'L' && s.type !== 'U') { g.beginPath(); if (b.circles.length) g.arc(...S(b.circles[0]), b.circles[0][2] * V.k, 0, 7); else g.rect(sx(b.x0), sy(b.y0), (b.x1 - b.x0) * V.k, (b.y1 - b.y0) * V.k); g.fill(); }
+    g.strokeStyle = col; g.lineWidth = on ? 2 : 1.3; g.beginPath(); b.lines.forEach(l => { g.moveTo(sx(l[0]), sy(l[1])); g.lineTo(sx(l[2]), sy(l[3])); }); g.stroke();
+    b.circles.forEach(c => { g.beginPath(); g.arc(sx(c[0]), sy(c[1]), c[2] * V.k, 0, 7); g.stroke(); });
+    const A = b.arrow.map(S); g.beginPath(); A.forEach((p, n) => (n ? g.lineTo(...p) : g.moveTo(...p))); g.stroke(); arrowHead(...A.slice(-2));
+    const m = s.type === 'caracol' ? S(b.circles[0]) : A[0]; tag('E' + (i + 1), m[0], m[1], col);
+    if (s.id) hits.push({ t: 'stair', id: s.id, x: sx((b.x0 + b.x1) / 2), y: sy((b.y0 + b.y1) / 2), w: Math.max(36, (b.x1 - b.x0) * V.k), h: Math.max(36, (b.y1 - b.y0) * V.k) });
+  }
+  function drawRoofs() {
+    g.fillStyle = '#c3cdc7'; g.beginPath(); C.solids(P).forEach(l => { l.forEach((p, i) => (i ? g.lineTo(sx(p[0]), sy(p[1])) : g.moveTo(sx(p[0]), sy(p[1])))); g.closePath(); }); g.fill('evenodd');
+    const L = (P.roofs || []).slice(); if (draft && draft.roof) { const i = L.findIndex(r => r.id === draft.roof.id); if (i < 0) L.push(draft.roof); else L[i] = draft.roof; }
+    L.forEach((r, n) => { const G = C.roofGeom(P, r), on = draft && draft.roof === r, [a, b, c, d] = G.box; g.fillStyle = on ? 'rgba(224,112,26,.16)' : 'rgba(168,67,27,.12)'; g.fillRect(sx(a), sy(b), (c - a) * V.k, (d - b) * V.k);
+      g.strokeStyle = COL.roof; g.lineWidth = on ? 3 : 2; g.strokeRect(sx(a), sy(b), (c - a) * V.k, (d - b) * V.k); g.beginPath(); G.edges.forEach(e => { g.moveTo(sx(e.a[0]), sy(e.a[1])); g.lineTo(sx(e.b[0]), sy(e.b[1])); }); g.stroke();
+      G.faces.forEach(f => { const m = C.centroid(f.pts), u = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] }[f.side], X = sx(m[0]), Y = sy(m[1]), p = [X - u[0] * 16, Y - u[1] * 16], q = [X + u[0] * 16, Y + u[1] * 16]; g.strokeStyle = COL.roof; g.lineWidth = 2; g.beginPath(); g.moveTo(...p); g.lineTo(...q); g.stroke(); arrowHead(p, q); tag(pct(f.i) + '%', X + (u[1] ? 26 : 0), Y + (u[0] ? 16 : 0), COL.roof); });
+      if (L.length > 1) tag('T' + (n + 1), sx(a) + 16, sy(b) + 14, COL.roof);
+      if (r.id) hits.push({ t: 'roof', id: r.id, x: sx((a + c) / 2), y: sy((b + d) / 2), w: (c - a) * V.k, h: (d - b) * V.k }); });
+  }
+  const pct = i => C.fmt(i * 100, 1).replace(',0', '');
+  const HINT = () => (!P.walls.length ? 'Risque o contorno da casa com o dedo, em traços retos.' : { draw: 'Risque as paredes. Dois dedos movem e ampliam.', pan: '', door: 'Toque na parede onde fica a porta.', window: 'Toque na parede onde fica a janela.', gap: 'Toque na parede onde fica o vão.', tilt: 'Toque na parede que é inclinada na obra.', stair: 'Toque dentro do cômodo, perto de onde a escada fica.', roof: (P.roofs || []).length ? 'Toque no telhado para editar ou arraste para lançar outro.' : 'Arraste sobre a planta para lançar um telhado.', erase: 'Toque no trecho que quer apagar.' }[tool]);
 
   function paintStatus() {
+    if (tool === 'roof' && (P.roofs || []).length) { const L = P.roofs.map(r => C.roofGeom(P, r)), x = C.roofsCross(P), s = $('#status'); s.className = 'status' + (x ? ' warn' : '');
+      s.innerHTML = `<div class="txt">Telhado: ${C.fmt(L.reduce((t, r) => t + r.area, 0))} m²<small>${x ? 'Os telhados se cruzam e a área conta a mais. Se só se encostam, use beiral 0 nesse lado.' : 'Área inclinada, com beirais.'}</small></div><button class="btn" id="sGo">Ver em 3D</button>`; $('#sGo').onclick = view3D; return; }
     const s = $('#status'), n = A.missing.length, m = A.opsPending.length; let c = '', t, sub = '', b = '';
     if (!P.walls.length) t = 'Croqui vazio';
     else if (A.conflicts.length) { c = 'bad'; const k = A.conflicts[0]; t = `Não fecha: ${gap(k.gap)} de diferença`; sub = plural(A.conflicts.length, 'conferência para rever', 'conferências para rever'); b = 'Ver medidas'; }
     else if (n + m) { c = 'warn'; t = n ? (n === 1 ? 'Falta 1 medida' : `Faltam ${n} medidas`) : plural(m, 'abertura sem posição', 'aberturas sem posição'); if (n && m) sub = plural(m, 'abertura sem posição', 'aberturas sem posição'); b = 'Medir próxima'; }
     else if (A.loose) { c = 'warn'; t = 'Há paredes soltas'; sub = 'Ligue-as ao restante da planta com um risco.'; }
+    else if (A.stairBad.length) { c = 'warn'; t = 'Escada em cima de parede'; sub = 'Confira as medidas da escada e do cômodo.'; b = 'Ver'; }
     else if (A.skew.length) { c = 'warn'; t = A.skew.length === 1 ? 'Conferir esquadro: ' + esc(roomName(A.skew[0].r)) : `Conferir esquadro de ${A.skew.length} cômodos`; sub = 'As diagonais não batem.'; b = 'Ver'; }
     else { c = 'ok'; t = 'Medidas completas'; if (toSquare()) b = 'Medir diagonal'; sub = A.maxGap > 0.0005 ? `Maior diferença entre medidas: ${gap(A.maxGap)}` : 'Meça mais um lado para conferir.'; }
     const tl = (P.tilts || []).length; if (tl) sub = plural(tl, 'parede marcada como inclinada', 'paredes marcadas como inclinadas') + (c === 'ok' ? '.' : sub ? '. ' + sub : '.');
     s.className = 'status ' + c; s.innerHTML = `<button class="txt" id="sList">${t}${sub ? `<small>${sub}</small>` : ''}</button>${b ? `<button class="btn" id="sGo">${b}</button>` : ''}`;
-    $('#sList').onclick = listSheet; if (b) $('#sGo').onclick = () => (A.conflicts.length ? listSheet() : A.missing.length || A.opsPending.length ? next() : A.skew.length ? squareSheet(A.skew[0].r) : diagSheet(toSquare().r));
+    $('#sList').onclick = listSheet; if (b) $('#sGo').onclick = () => (A.conflicts.length ? listSheet() : A.missing.length || A.opsPending.length ? next() : A.stairBad.length ? stairSheet(A.stairBad[0]) : A.skew.length ? squareSheet(A.skew[0].r) : diagSheet(toSquare().r));
   }
   const gap = v => { const c = Math.abs(v) * 100; return (c < 10 ? c.toFixed(1).replace('.', ',').replace(',0', '') : Math.round(c)) + ' cm'; };
   const roomName = r => { const i = T.rooms.findIndex(e => e.r === r); return (C.roomLabels(P, T)[r] || {}).name || 'Cômodo ' + (i + 1); };
   const toSquare = () => A.square.find(o => o.d.some(d => d && d.val == null));
   function next() { walk = true; if (A.missing.length) return measureSheet(A.missing[0]); if (A.opsPending.length) return opSheet(A.opsPending[0].id); walk = false; closeSheet(); fit(); draw(); if (A.done) toast('Medidas completas. Agora confira o esquadro pelas diagonais.'); }
 
-  function tools() { const D = [['draw', 'Riscar'], ['pan', 'Mover'], ['door', 'Porta'], ['window', 'Janela'], ['gap', 'Vão'], ['tilt', 'Inclinada'], ['erase', 'Apagar']];
+  function tools() { const D = [['draw', 'Riscar'], ['pan', 'Mover'], ['door', 'Porta'], ['window', 'Janela'], ['gap', 'Vão'], ['stair', 'Escada'], ['roof', 'Telhado'], ['tilt', 'Inclinada'], ['erase', 'Apagar']];
     $('#tools').innerHTML = D.map(([k, n]) => `<button data-t="${k}" aria-pressed="${tool === k}">${I[k]}${n}</button>`).join('');
-    document.querySelectorAll('#tools button').forEach(b => (b.onclick = () => { tool = b.dataset.t; tools(); draw(); })); }
+    document.querySelectorAll('#tools button').forEach(b => (b.onclick = () => { tool = b.dataset.t; tools(); paintStatus(); draw(); if (tool === 'roof') { if (!T.rooms.length) toast('Feche pelo menos um cômodo antes de lançar o telhado.'); else if (!(P.roofs || []).length) roofSheet(C.draftRoof(P)); } })); }
 
   /* ---------- Toque ---------- */
   const ptr = new Map(); let pinch = null, down = null;
@@ -137,13 +165,13 @@
   const pinchState = () => { const [a, b] = [...ptr.values()]; return { d: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
   const zoom = (f, x, y) => { const k = Math.max(4, Math.min(400, V.k * f)); f = k / V.k; V = { k, x: x - (x - V.x) * f, y: y - (y - V.y) * f }; };
   cv.addEventListener('pointerdown', e => { try { cv.setPointerCapture(e.pointerId); } catch (x) { /* sintético */ } const p = at(e); ptr.set(e.pointerId, p);
-    if (ptr.size === 2) { stroke = null; down = null; pinch = pinchState(); } else if (ptr.size === 1) { down = { p, moved: false, v: { ...V } }; if (tool === 'draw') stroke = [{ x: wx(p.x), y: wy(p.y) }]; } });
+    if (ptr.size === 2) { stroke = null; down = null; pinch = pinchState(); } else if (ptr.size === 1) { down = { p, moved: false, v: { ...V } }; if (tool === 'draw' || tool === 'roof') stroke = [{ x: wx(p.x), y: wy(p.y) }]; } });
   cv.addEventListener('pointermove', e => { if (!ptr.has(e.pointerId)) return; const p = at(e); ptr.set(e.pointerId, p);
     if (pinch && ptr.size === 2) { const n = pinchState(); zoom(n.d / pinch.d, pinch.x, pinch.y); V.x += n.x - pinch.x; V.y += n.y - pinch.y; pinch = n; return draw(); }
     if (!down) return; if (Math.hypot(p.x - down.p.x, p.y - down.p.y) > 9) down.moved = true;
     if (stroke) stroke.push({ x: wx(p.x), y: wy(p.y) }); else if (down.moved) { V.x = down.v.x + p.x - down.p.x; V.y = down.v.y + p.y - down.p.y; } draw(); });
   const up = e => { if (!ptr.delete(e.pointerId)) return; if (ptr.size < 2) pinch = null; const d = down, s = stroke; down = null; stroke = null;
-    if (!d || e.type === 'pointercancel') return draw(); if (!d.moved) tap(d.p); else if (s) finish(s); draw(); };
+    if (!d || e.type === 'pointercancel') return draw(); if (!d.moved) tap(d.p); else if (s && tool === 'roof') dragRoof(s); else if (s) finish(s); draw(); };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
   cv.addEventListener('wheel', e => { e.preventDefault(); const p = at(e); zoom(Math.exp(-e.deltaY / 500), p.x, p.y); draw(); }, { passive: false });
   function finish(s) { const r = C.addStroke(P, s, Math.max(0.12, Math.min(0.7, 20 / V.k))); if (r.ok) { const f = !P.walls.length; commit(r.P); if (f) { fit(); draw(); } } else if (r.msg) toast(r.msg); }
@@ -151,17 +179,19 @@
     const a = P.lines[w.a].pos, b = P.lines[w.b].pos; if (c < a - 0.1 || c > b + 0.1) continue; if (d < Math.max(l.t / 2, 18 / V.k) && (!best || d < best.d)) best = { w, d, c, side: (v ? x : y) >= l.pos ? 1 : -1 }; } return best; }
   function tap(p) {
     const f = t => hits.slice().reverse().find(h => h.t === t && Math.abs(p.x - h.x) <= h.w / 2 && Math.abs(p.y - h.y) <= h.h / 2), wn = wallNear(p); walk = false;
+    if (tool === 'roof') { const o = f('roof'); return o && roofSheet(P.roofs.find(r => r.id === o.id)); }
+    if (tool === 'stair') { const o = f('stair'); if (o) return stairSheet(P.stairs.find(s => s.id === o.id)); return stairPick(wx(p.x), wy(p.y)); }
     if (['door', 'window', 'gap'].includes(tool)) { const o = f('op'); if (o) return opSheet(o.id); if (!wn) return; const r = C.addOpening(P, wn.w.id, tool, wn.c, wn.side); if (!r.ok) return toast(r.msg); commit(r.P); return opSheet(r.id, true); }
     if (tool === 'tilt') { if (!wn) return; const r = C.toggleTilt(P, wn.w.id, wn.c); commit(r.P); return toast(r.on ? 'Marcada como inclinada. O desenho continua a 90°. Toque de novo para desmarcar.' : 'Marca de parede inclinada removida.'); }
-    if (tool === 'erase') { const o = f('op'); if (o) { const N = C.clone(P); N.ops = N.ops.filter(q => q.id !== o.id); return commit(N); } if (wn) { commit(C.eraseSegment(P, wn.w.id, wn.c)); toast('Trecho apagado. Use desfazer se foi engano.'); } return; }
+    if (tool === 'erase') { const o = f('op'); if (o) { const N = C.clone(P); N.ops = N.ops.filter(q => q.id !== o.id); return commit(N); } const e = f('stair'); if (e && !wn) { commit(C.removeStair(P, e.id)); return toast('Escada apagada. Use desfazer se foi engano.'); } if (wn) { commit(C.eraseSegment(P, wn.w.id, wn.c)); toast('Trecho apagado. Use desfazer se foi engano.'); } return; }
     const o = f('op'); if (o) return opSheet(o.id); const u = f('run'); if (u) return measureSheet(T.runs.find(r => r.key === u.key));
-    if (wn) return wallSheet(wn); const m = f('room'); if (m) return roomSheet(m.r); const R = T.regionAt(wx(p.x), wy(p.y)), rm = T.rooms.find(r => r.r === R); if (rm) roomSheet(rm);
+    if (wn) return wallSheet(wn); const m = f('room'), e = f('stair'); if (e && !m) return stairSheet(P.stairs.find(s => s.id === e.id)); if (m) return roomSheet(m.r); const R = T.regionAt(wx(p.x), wy(p.y)), rm = T.rooms.find(r => r.r === R); if (rm) roomSheet(rm);
   }
 
   /* ---------- Painéis ---------- */
-  function sheet(title, body, clear) { const s = $('#sheet'); s.innerHTML = `<div class="hd"><h2>${title}</h2><button class="ib" id="shX" aria-label="Fechar">${I.x}</button></div>${body}`; s.setAttribute('aria-label', title.replace(/<[^>]+>/g, '')); s.hidden = false; s.scrollTop = 0; $('#scrim').hidden = false; $('#scrim').className = clear ? 'clear' : ''; $('#shX').onclick = closeSheet; onKey = null; return s; }
+  function sheet(title, body, clear) { const s = $('#sheet'); s.innerHTML = `<div class="hd"><h2>${title}</h2><button class="ib" id="shX" aria-label="Fechar">${I.x}</button></div>${body}`; s.setAttribute('aria-label', title.replace(/<[^>]+>/g, '')); s.hidden = false; s.className = 'sheet'; s.scrollTop = 0; $('#scrim').hidden = false; $('#scrim').className = clear ? 'clear' : ''; $('#shX').onclick = closeSheet; onKey = null; return s; }
   let onKey = null;
-  function closeSheet() { $('#sheet').hidden = true; $('#scrim').hidden = true; onKey = null; focus = null; if (P) draw(); }
+  function closeSheet() { $('#sheet').hidden = true; $('#scrim').hidden = true; onKey = null; focus = null; draft = null; if (P) draw(); }
   $('#scrim').onclick = closeSheet;
   addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet').hidden) return closeSheet(); if (onKey && !e.ctrlKey) onKey(e); });
   function reveal(x, y) { const free = innerHeight - $('#sheet').offsetHeight - $('#stage').getBoundingClientRect().top; V.x += CW / 2 - sx(x); V.y += Math.max(50, free / 2) - sy(y); draw(); }
@@ -258,6 +288,76 @@
     s.querySelectorAll('.seg button').forEach(b => (b.onclick = () => ($('#rN').value = b.textContent)));
     $('#rOk').onclick = () => { const c = C.parseMeters($('#rC').value); if (!(c > 0)) { $('#rE').hidden = false; $('#rE').textContent = 'Digite o pé-direito em metros.'; return; } commit(C.setLabel(P, r, { name: $('#rN').value.trim(), ceil: c })); closeSheet(); }; }
 
+  /* ---------- Escada ---------- */
+  function stairPick(x, y) {
+    if (!T.rooms.some(r => r.r === T.regionAt(x, y))) return toast('Toque dentro de um cômodo fechado.');
+    const l = C.roomLabels(P, T)[T.regionAt(x, y)] || {};
+    const s = sheet('Que tipo de escada?', `<ul class="list">${Object.entries(C.STAIR).map(([k, n]) => `<li><button data-y="${k}">${n}</button></li>`).join('')}</ul>`);
+    s.querySelectorAll('[data-y]').forEach(b => (b.onclick = () => { const d = C.draftStair(P, b.dataset.y, x, y, l.ceil || P.ceil); if (d) stairSheet(d); else { closeSheet(); toast('Não achei paredes em volta desse ponto.'); } }));
+  }
+  function stairSheet(s0) {
+    let s = C.clone(s0), R = C.stairRefs(P, s), err = ''; const old = !!s.id, t = s.type, sp = t === 'caracol', int = (id, l, v) => `<label class="f">${l}<input id="${id}" inputmode="numeric" autocomplete="off" value="${v}"></label>`;
+    const i = old ? P.stairs.findIndex(e => e.id === s.id) : (P.stairs || []).length, k = { patamar: 'Pisos antes do patamar', L: 'Pisos antes do canto', U: 'Pisos no 1º lance' }[t];
+    const seg = (a, A, B) => `<p class="f">Distância até a parede ${a === 'x' ? 'do lado' : 'do outro lado'}</p><div class="pos"><div class="seg"><button data-${a}="0">${A}</button><button data-${a}="1">${B}</button></div><input id="e${a}" inputmode="decimal" autocomplete="off" aria-label="Distância em metros"></div>`;
+    const el = sheet(`Escada E${i + 1}: ${C.STAIR[t]}`, `<p class="sub" id="eI"></p><p class="emsg" id="eE" hidden></p>
+      <div class="g3">${int('en', 'Nº de espelhos', s.n)}${sp ? num('ed', 'Diâmetro (m)', s.dia) : num('ep', 'Piso (m)', s.p, 3)}${num('eh', 'Altura total (m)', s.h)}</div>
+      <div class="g3">${sp ? int('eg', 'Giro (graus)', s.giro) : num('ew', 'Largura (m)', s.w)}${k ? int('ek', k, C.stairK(s)) : ''}${t === 'patamar' || t === 'U' ? num('el', 'Patamar (m)', s.pl) : ''}${t === 'U' ? num('ev', 'Vão central (m)', s.gap) : ''}</div>
+      <div class="seg"><button id="eR">Girar</button><button id="eF">${sp ? 'Inverter giro' : 'Espelhar'}</button></div>
+      ${seg('x', 'Esquerda', 'Direita')}${seg('y', 'Cima', 'Baixo')}
+      <div class="row">${old ? '<button class="btn del" id="eX">Apagar</button>' : '<button class="btn sec" id="eX">Cancelar</button>'}<button class="btn" id="eOk">Salvar</button></div>`, true);
+    el.className = 'sheet half'; draft = { stair: s };
+    const rd = q => { const e = $(q); return e ? C.parseMeters(e.value) : null; }, ri = q => { const e = $(q); return e ? (/^\s*\d+\s*$/.test(e.value) ? +e.value : NaN) : null; };
+    const read = () => { const o = { n: ri('#en'), h: rd('#eh'), p: rd('#ep'), dia: rd('#ed'), giro: ri('#eg'), w: rd('#ew'), k: ri('#ek'), pl: rd('#el'), gap: rd('#ev') }, q = C.clone(s); for (const [a, v] of Object.entries(o)) if (v != null) q[a] = v; q.x.d = rd('#ex'); q.y.d = rd('#ey'); return q; };
+    const sane = q => [q.n, q.h, q.p, q.dia, q.giro, q.w, q.k, q.pl, q.gap, q.x.d, q.y.d].every(Number.isFinite) && q.n >= 2 && q.n <= 60 && q.h > 0 && (q.type === 'reta' || sp || (q.n >= 4 && q.k <= q.n - 3)) && [q.p, q.w, q.pl, q.dia].every(v => v < 20);
+    const show = () => { draft = { stair: s }; const f = C.stairInfo(s), fit = C.stairFits(P, s); $('#eI').innerHTML = `Espelho de <b>${C.fmt(f.e * 100, 1)} cm</b>${f.blondel ? `; 2 espelhos + piso = ${C.fmt(f.blondel * 100, 1)} cm` : ''}.${f.usual ? '' : ' Fora da faixa usual; confira se foi medido certo.'}`;
+      $('#eE').hidden = !(err || !fit); $('#eE').textContent = err || 'A escada está em cima de uma parede.'; ['x', 'y'].forEach(a => el.querySelectorAll(`[data-${a}]`).forEach(b => b.setAttribute('aria-pressed', (s[a].side > 0) === (b.dataset[a] === '0')))); draw(); };
+    const put = () => { $('#ex').value = C.fmt(s.x.d); $('#ey').value = C.fmt(s.y.d); };
+    el.querySelectorAll('input').forEach(e => (e.oninput = () => { err = ''; const q = read(); if (sane(q)) s = q; show(); }));
+    ['x', 'y'].forEach(a => el.querySelectorAll(`[data-${a}]`).forEach(b => (b.onclick = () => { const r = C.stairRefs(P, s)[a][+b.dataset[a]]; if (!r) return; s[a] = { ...r, d: Math.max(0, Math.round(r.d * 1e4) / 1e4) }; put(); show(); })));
+    $('#eR').onclick = () => { s.rot = (s.rot + 1) % 4; show(); }; $('#eF').onclick = () => { s.flip = !s.flip; show(); };
+    $('#eX').onclick = () => { if (old) commit(C.removeStair(P, s.id)); closeSheet(); };
+    $('#eOk').onclick = () => { const q = read(), keep = ['x', 'y'].filter(a => $('#e' + a).value === C.fmt(s[a].d)); keep.forEach(a => (q[a].d = s[a].d)); const r = C.saveStair(P, q); if (!r.ok) { err = r.msg; show(); el.scrollTop = 0; return; } draft = null; commit(r.P); closeSheet(); };
+    put(); show(); const b = C.stairPlace(P, s); reveal((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+  }
+
+  /* ---------- Telhado ---------- */
+  const SN = { top: 'Em cima', bottom: 'Embaixo', left: 'Esquerda', right: 'Direita' };
+  function dragRoof(s) { if (!T.rooms.length) return toast('Feche pelo menos um cômodo antes de lançar o telhado.'); const a = s[0], b = s[s.length - 1], r = C.draftRoof(P, [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)]); if (!r) return toast('Arraste de uma parede até a parede oposta, cobrindo a área do telhado.'); roofSheet(r); }
+  function roofSheet(r0) {
+    if (!r0) return toast('Desenhe as paredes antes de lançar o telhado.');
+    let r = C.clone(r0), err = ''; const old = !!r.id;
+    const el = sheet(old ? 'Telhado' : 'Novo telhado', `<p class="sub" id="tI"></p><p class="emsg" id="tE" hidden></p><div class="seg">${[1, 2, 4].map(n => `<button data-n="${n}">${n} ${n > 1 ? 'águas' : 'água'}</button>`).join('')}<button id="tV">Virar</button></div>
+      <div class="g2">${num('ti', 'Inclinação (%)', '')}${num('tb', 'Beiral (m)', '')}</div>
+      <details><summary>Ajustar cada lado</summary><p class="sub">Lado com 0% fica sem água, como empena.</p>${C.SIDES.map(k => `<div class="g2">${num('i' + k, SN[k] + ': inclinação (%)', '')}${num('b' + k, 'beiral (m)', '')}</div>`).join('')}</details>
+      <div class="row">${old ? '<button class="btn del" id="tX">Apagar</button>' : '<button class="btn sec" id="tX">Cancelar</button>'}<button class="btn" id="tOk">Salvar</button></div>`, true);
+    el.className = 'sheet half';
+    const nr = q => { const t = $(q).value.trim().replace(',', '.'); return /^\d+(\.\d*)?$/.test(t) ? +t : NaN; }, on = () => C.SIDES.filter(k => r.s[k].i > 0);
+    const put = skip => { const a = on(), I = a.map(k => pct(r.s[k].i)), B = C.SIDES.map(k => C.fmt(r.s[k].b)), one = l => (l.every(v => v === l[0]) ? l[0] : ''); const set = (id, v) => { if (id !== skip) $('#' + id).value = v; };
+      set('ti', one(I)); set('tb', one(B)); $('#ti').placeholder = $('#tb').placeholder = 'diferentes'; C.SIDES.forEach(k => { set('i' + k, pct(r.s[k].i)); set('b' + k, C.fmt(r.s[k].b)); }); };
+    const show = () => { draft = { roof: r }; const G = on().length ? C.roofGeom(P, r) : null, c = G ? G.edges.filter(e => e.kind === 'cumeeira').reduce((t, e) => t + e.len, 0) : 0; $('#tI').innerHTML = G ? `Área inclinada <b>${C.fmt(G.area)} m²</b>; altura ${C.fmt(G.height)} m acima do beiral${c ? `; cumeeira ${C.fmt(c)} m` : ''}.` : 'Escolha pelo menos uma água.';
+      $('#tE').hidden = !err; $('#tE').textContent = err; el.querySelectorAll('[data-n]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.n === on().length)); if (!G) draft = null; draw(); };
+    el.querySelectorAll('[data-n]').forEach(b => (b.onclick = () => { err = ''; r = C.roofPreset(P, r, +b.dataset.n); put(); show(); }));
+    $('#tV').onclick = () => { const s = r.s; r.s = { right: s.top, bottom: s.right, left: s.bottom, top: s.left }; put(); show(); };
+    el.querySelectorAll('input').forEach(e => (e.oninput = () => { err = ''; const id = e.id, v = nr('#' + id), inc = id[0] === 'i' || id === 'ti'; if (!(v >= 0 && v <= (inc ? 300 : 5))) return; if (id === 'ti') { if (v > 0) on().forEach(k => (r.s[k].i = v / 100)); } else if (id === 'tb') C.SIDES.forEach(k => (r.s[k].b = v)); else r.s[id.slice(1)][id[0]] = inc ? v / 100 : v; put(id); show(); }));
+    $('#tX').onclick = () => { if (old) commit(C.removeRoof(P, r.id)); closeSheet(); };
+    $('#tOk').onclick = () => { const bad = [...el.querySelectorAll('input')].find(e => { if (e.value === '' && (e.id === 'ti' || e.id === 'tb')) return false; const v = nr('#' + e.id), inc = e.id[0] === 'i' || e.id === 'ti'; return !(v >= 0 && v <= (inc ? 300 : 5)) || (e.id === 'ti' && !(v > 0)); });
+      const q = bad ? { msg: 'Confira os números: inclinação até 300% e beiral até 5 m.' } : C.saveRoof(P, r); if (!q.ok) { err = q.msg; show(); el.scrollTop = 0; return; } draft = null; commit(q.P); closeSheet(); };
+    put(); show(); const [a, b, c, d] = C.roofGeom(P, r).box, free = innerHeight - el.offsetHeight - $('#stage').getBoundingClientRect().top; const k = Math.min((CW - 60) / (c - a), Math.max(60, free - 60) / (d - b), 160); V = { k, x: CW / 2 - ((a + c) / 2) * k, y: Math.max(50, free / 2) - ((b + d) / 2) * k }; draw();
+  }
+  /* Vista em 3D: volumes fechados e convexos; pinta do mais longe para o mais perto, só as faces viradas para quem olha. */
+  function view3D() {
+    const s = sheet('Telhado em 3D', '<canvas id="c3" class="c3" aria-label="Vista em 3D do telhado"></canvas><p class="sub">Arraste para girar.</p>'), c = $('#c3'), q = c.getContext('2d'), d = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight; c.width = W * d; c.height = H * d;
+    const M = P.roofs.map(r => C.roof3D(P, r)), all = M.flat().flatMap(f => f.pts), mid = [0, 1, 2].map(i => (Math.min(...all.map(p => p[i])) + Math.max(...all.map(p => p[i]))) / 2), rad = Math.max(...all.map(p => Math.hypot(...p.map((v, i) => v - mid[i])))), k = Math.min(W, H) / 2 / rad * 0.96; let yaw = 0.6, pt = 0.55;
+    const HUE = { agua: [190, 92, 58], parede: [232, 228, 218], empena: [214, 208, 196] };
+    const paint = () => { const cs = Math.cos(yaw), sn = Math.sin(yaw), cp = Math.cos(pt), sp = Math.sin(pt), rot = v => [v[0] * cs - v[1] * sn, v[0] * sn + v[1] * cs, v[2]], near = p => p[1] * cp + p[2] * sp;
+      q.setTransform(d, 0, 0, d, 0, 0); q.clearRect(0, 0, W, H); q.lineJoin = 'round';
+      M.map(F => { const R = F.map(f => ({ f, n: rot(f.n), p: f.pts.map(p => rot(p.map((v, i) => v - mid[i]))) })); return { R, z: near([0, 1, 2].map(i => R.flatMap(f => f.p).reduce((t, p) => t + p[i], 0) / R.flatMap(f => f.p).length)) }; }).sort((a, b) => a.z - b.z)
+        .forEach(({ R }) => ['parede', 'empena', 'agua'].forEach(kind => R.filter(e => e.f.kind === kind && near(e.n) > 1e-6).forEach(e => { const l = Math.hypot(...e.n), sh = 0.68 + 0.32 * Math.max(0, (e.n[0] * -0.35 + e.n[1] * 0.45 + e.n[2] * 0.82) / l);
+          q.beginPath(); e.p.forEach((p, i) => { const X = W / 2 + p[0] * k, Y = H / 2 + (p[1] * sp - p[2] * cp) * k; i ? q.lineTo(X, Y) : q.moveTo(X, Y); }); q.closePath(); q.fillStyle = `rgb(${HUE[kind].map(v => Math.round(v * sh))})`; q.fill(); q.strokeStyle = 'rgba(16,35,31,.55)'; q.lineWidth = 1; q.stroke(); }))); };
+    let o = null; c.onpointerdown = e => { try { c.setPointerCapture(e.pointerId); } catch (x) { /* sintético */ } o = [e.clientX, e.clientY]; };
+    c.onpointermove = e => { if (!o) return; yaw -= (e.clientX - o[0]) / 130; pt = Math.max(0.12, Math.min(1.5, pt + (e.clientY - o[1]) / 160)); o = [e.clientX, e.clientY]; paint(); }; c.onpointerup = c.onpointercancel = () => (o = null); paint();
+  }
+
   function listSheet() {
     if (!P.walls.length) return; const li = (r, x) => { const [a, b] = runName(r); return `<li><button data-k="${esc(r.key)}">${esc(a)}, ${b}<small>${x}</small></button></li>`; };
     const rk = {}; T.runs.forEach(r => (rk[r.key] = r)); const row = m => (rk[m.key] ? li(rk[m.key], C.fmt(m.val) + ' m' + (m.mode === 'axis' ? ', no eixo' : '')) : `<li><button data-d="${esc(m.key)}">Medida de antes da mudança no desenho<small>${C.fmt(m.val)} m. Toque para remover.</small></button></li>`);
@@ -267,9 +367,11 @@
     const sq = A.square.filter(o => o.count || o.d.some(Boolean)), ST = { none: 'diagonais não medidas', wait: 'conferência incompleta', one: 'uma diagonal confere, falta a outra', ok: 'no esquadro', off1: 'uma diagonal não bate com os lados', skew: 'fora de esquadro', sides: 'diagonais não batem com os lados' };
     if (sq.length) h += `<p class="sub">Esquadro dos cômodos:</p><ul class="list">${sq.map(o => `<li><button data-q="${o.r}">${esc(roomName(o.r))}<small>${ST[o.state]}</small></button></li>`).join('')}</ul>`;
     if (A.staleDiags.length) h += `<ul class="list">${A.staleDiags.map(m => `<li><button data-z="${m.id}">Diagonal de antes da mudança no desenho<small>${C.fmt(m.val)} m. Toque para remover.</small></button></li>`).join('')}</ul>`;
+    if ((P.stairs || []).length) h += `<p class="sub">Escadas:</p><ul class="list">${P.stairs.map((s, i) => `<li><button data-e="${s.id}">E${i + 1}: ${C.STAIR[s.type]}<small>${s.n} espelhos de ${C.fmt(C.stairInfo(s).e * 100, 1)} cm${A.stairBad.includes(s) ? ', em cima de parede' : ''}</small></button></li>`).join('')}</ul>`;
     if (!A.conflicts.length && P.meas.length) h += `<p class="sub">Medidas feitas:</p><ul class="list">${P.meas.map(row).join('')}</ul>`;
     const s = sheet('Conferência', h || '<p class="sub">Nada pendente.</p>');
     s.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => { walk = false; measureSheet(rk[b.dataset.k]); })); s.querySelectorAll('[data-o]').forEach(b => (b.onclick = () => { walk = false; opSheet(b.dataset.o); }));
+    s.querySelectorAll('[data-e]').forEach(b => (b.onclick = () => stairSheet(P.stairs.find(e => e.id === b.dataset.e))));
     s.querySelectorAll('[data-q]').forEach(b => (b.onclick = () => squareSheet(+b.dataset.q))); s.querySelectorAll('[data-z]').forEach(b => (b.onclick = () => { commit(C.removeDiagonal(P, b.dataset.z)); listSheet(); }));
     s.querySelectorAll('[data-d]').forEach(b => (b.onclick = () => { commit(C.removeMeasure(P, b.dataset.d)); listSheet(); }));
   }
@@ -301,7 +403,7 @@
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); toast(`${name} salvo nos downloads.`); }
   const slug = () => P.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'levantamento';
   function exportSheet() {
-    const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas'); if (P.tilts && P.tilts.length) w.push(plural(P.tilts.length, 'parede inclinada desenhada a 90°', 'paredes inclinadas desenhadas a 90°')); if (A.skew.length) w.push(plural(A.skew.length, 'cômodo com esquadro a conferir', 'cômodos com esquadro a conferir'));
+    const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas'); if (A.stairBad.length) w.push('escada em cima de parede'); if (P.tilts && P.tilts.length) w.push(plural(P.tilts.length, 'parede inclinada desenhada a 90°', 'paredes inclinadas desenhadas a 90°')); if (A.skew.length) w.push(plural(A.skew.length, 'cômodo com esquadro a conferir', 'cômodos com esquadro a conferir'));
     const s = sheet('Exportar', e ? '<p class="sub">Desenhe pelo menos uma parede para exportar.</p>' : `${w.length ? `<div class="note"><b>O levantamento tem pendências:</b> ${w.join('; ')}. O aviso também vai no desenho.</div>` : ''}
       <p class="f">Unidade do desenho</p><div class="seg" id="xU">${['m', 'cm', 'mm'].map(u => `<button data-u="${u}">${u}</button>`).join('')}</div><p class="f">Escala dos textos e cotas</p><div class="seg" id="xS">${[50, 75, 100].map(u => `<button data-s="${u}">1/${u}</button>`).join('')}</div>
       <div class="row"><button class="btn" id="xD">Planta em DXF (AutoCAD)</button></div><div class="row"><button class="btn sec" id="xJ">Backup do levantamento</button></div>`); if (e) return;

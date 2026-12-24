@@ -188,6 +188,7 @@
     const byKey = {}; P.meas.forEach(m => (byKey[m.key] = m));
     const state = {};
     for (const r of T.runs) state[r.key] = byKey[r.key] ? 'measured' : uf.find(r.p) === uf.find(r.q) ? 'derived' : 'missing';
+    const stairBad = (P.stairs || []).filter(s => !stairFits(P, s));
     const sq = squareness(P, T, uf), skew = sq.rooms.filter(o => ['skew', 'off1', 'sides'].includes(o.state));
     const missing = [];
     const order = T.runs.slice().sort((a, b) => (a.region === T.outer) - (b.region === T.outer) || a.region - b.region);
@@ -196,8 +197,8 @@
     const loose = Math.max(0, uf.count() - axes);
     const opsPending = P.ops.filter(o => !o.ok);
     const bad = new Set(); conflicts.forEach(c => { bad.add(c.m.key); c.path.forEach(m => bad.add(m.key)); });
-    return { state, byKey, missing, conflicts, bad, loose, opsPending, maxGap, square: sq.rooms, staleDiags: sq.stale, skew,
-      done: P.walls.length > 0 && !missing.length && !conflicts.length && !loose && !opsPending.length && !skew.length };
+    return { state, byKey, missing, conflicts, bad, loose, opsPending, maxGap, square: sq.rooms, staleDiags: sq.stale, skew, stairBad,
+      done: P.walls.length > 0 && !missing.length && !conflicts.length && !loose && !opsPending.length && !skew.length && !stairBad.length };
   }
 
   /* ---------- Diagonais e esquadro ----------
@@ -352,6 +353,8 @@
     for (const o of P.ops) if (o.ref === from) o.ref = to;
     for (const m of P.diags || []) for (const c of [m.a, m.b]) { if (c.x === from) c.x = to; if (c.y === from) c.y = to; }
     for (const t of P.tilts || []) for (const k of ['line', 'a', 'b']) if (t[k] === from) t[k] = to;
+    for (const s of P.stairs || []) for (const r of [s.x, s.y]) if (r.line === from) r.line = to;
+    for (const r of P.roofs || []) for (const k of ['x0', 'x1', 'y0', 'y1']) if (r[k] === from) r[k] = to;
     delete P.lines[from];
   }
 
@@ -424,6 +427,8 @@
       return (!m.sp || hasWall(P, m.p)) && (!m.sq || hasWall(P, m.q));
     });
     if (P.diags) P.diags = P.diags.filter(m => [m.a.x, m.a.y, m.b.x, m.b.y].every(id => P.lines[id]));
+    if (P.stairs) P.stairs = P.stairs.filter(s => P.lines[s.x.line] && P.lines[s.y.line]);
+    if (P.roofs) P.roofs = P.roofs.filter(r => ['x0', 'x1', 'y0', 'y1'].every(k => P.lines[r[k]]) && pos(P, r.x0) < pos(P, r.x1) && pos(P, r.y0) < pos(P, r.y1));
     if (P.tilts) P.tilts = P.tilts.filter(t => P.lines[t.line] && P.lines[t.a] && P.lines[t.b] && P.walls.some(w => w.line === t.line && pos(P, w.a) <= pos(P, t.a) + EPS && pos(P, w.b) >= pos(P, t.b) - EPS));
     P.ops = P.ops.filter((o, i) => {
       const sp = abs && abs[i];
@@ -511,6 +516,134 @@
     return n;
   }
 
+  /* ---------- Escadas ----------
+     Presas a uma parede em cada direção: x e y = { line, side, d }, com d da face da parede até a escada.
+     n = espelhos (subidas, contando a chegada); pisos em planta = n - 1, e o patamar conta como um deles. */
+  const STAIR = { reta: 'Reta', patamar: 'Com patamar', L: 'Em L', U: 'Em U', caracol: 'Caracol' };
+  const newStair = (type, h) => ({ type, w: 0.9, n: Math.max(3, Math.round(h / 0.175)), p: 0.28, h: +h.toFixed(2), k: 0, pl: 0.9, gap: 0.1, dia: 1.6, giro: 360, rot: 0, flip: false });
+  const stairK = s => (s.k > 0 ? s.k : Math.max(1, Math.floor((s.n - 2) / 2)));
+  /* Desenho em coordenadas da própria caixa: linhas, círculos e seta de subida. */
+  function stairShape(s) {
+    const L = [], O = [], k = stairK(s), m = s.n - 2 - k, w = s.w, p = s.p; let U, V, A;
+    const box = (u0, v0, u1, v1) => L.push([u0, v0, u1, v0], [u1, v0, u1, v1], [u1, v1, u0, v1], [u0, v1, u0, v0]);
+    if (s.type === 'reta') { U = (s.n - 1) * p; V = w; box(0, 0, U, V); for (let i = 1; i < s.n - 1; i++) L.push([i * p, 0, i * p, w]); A = [[0, w / 2], [U, w / 2]]; }
+    else if (s.type === 'patamar') { U = (s.n - 2) * p + s.pl; V = w; box(0, 0, U, V); for (let i = 1; i <= k; i++) L.push([i * p, 0, i * p, w]); for (let i = 0; i < m; i++) L.push([k * p + s.pl + i * p, 0, k * p + s.pl + i * p, w]); A = [[0, w / 2], [U, w / 2]]; }
+    else if (s.type === 'L') { const a = k * p; U = a + w; V = w + m * p; box(0, 0, a, w); box(a, 0, U, w); box(a, w, U, V); for (let i = 1; i < k; i++) L.push([i * p, 0, i * p, w]); for (let i = 1; i < m; i++) L.push([a, w + i * p, U, w + i * p]); A = [[0, w / 2], [a + w / 2, w / 2], [a + w / 2, V]]; }
+    else if (s.type === 'U') { const e = Math.max(k, m) * p, v = w + s.gap; U = e + s.pl; V = v + w; box(e - k * p, 0, e, w); box(e, 0, U, V); box(e - m * p, v, e, V); for (let i = 1; i < k; i++) L.push([e - i * p, 0, e - i * p, w]); for (let i = 1; i < m; i++) L.push([e - i * p, v, e - i * p, V]); A = [[e - k * p, w / 2], [e + s.pl / 2, w / 2], [e + s.pl / 2, v + w / 2], [e - m * p, v + w / 2]]; }
+    else { const r = s.dia / 2, q = 0.06, g = (s.giro * Math.PI) / 180, N = s.n - 1, at = (t, x) => [r + x * Math.cos(t), r + x * Math.sin(t)]; U = V = s.dia; O.push([r, r, r], [r, r, q]); for (let i = 0; i <= N; i++) if (i < N || s.giro < 360) L.push([...at((g * i) / N, q), ...at((g * i) / N, r)]); A = []; const M = Math.max(8, Math.round(s.giro / 12)); for (let i = 0; i <= M; i++) A.push(at(((g * 0.96) * i) / M, r * 0.6)); }
+    const T = (u, v) => { if (s.flip) v = V - v; return [[u, v], [V - v, u], [U - u, V - v], [v, U - u]][s.rot]; };
+    return { W: s.rot % 2 ? V : U, H: s.rot % 2 ? U : V, lines: L.map(l => [...T(l[0], l[1]), ...T(l[2], l[3])]), circles: O.map(c => [...T(c[0], c[1]), c[2]]), arrow: A.map(a => T(a[0], a[1])) };
+  }
+  const faceAt = (P, line, side) => pos(P, line) + (side * P.lines[line].t) / 2;
+  function stairPlace(P, s) {
+    const g = stairShape(s), o = (r, z) => { const f = faceAt(P, r.line, r.side); return r.side > 0 ? f + r.d : f - r.d - z; }, x = o(s.x, g.W), y = o(s.y, g.H);
+    return { x0: x, y0: y, x1: x + g.W, y1: y + g.H, lines: g.lines.map(l => [l[0] + x, l[1] + y, l[2] + x, l[3] + y]), circles: g.circles.map(c => [c[0] + x, c[1] + y, c[2]]), arrow: g.arrow.map(a => [a[0] + x, a[1] + y]) };
+  }
+  /* Paredes mais próximas em volta de um ponto: [esquerda, direita] e [cima, baixo]. */
+  function wallsAround(P, x, y) {
+    const f = (axis, c, t) => [1, -1].map(side => { let b = null; for (const w of P.walls) { const l = P.lines[w.line]; if (l.axis !== axis || pos(P, w.a) > t || pos(P, w.b) < t) continue; const d = side * (c - l.pos); if (d > 0 && (!b || d < b.d)) b = { d, line: w.line }; } return b && { line: b.line, side }; });
+    return { x: f('x', x, y), y: f('y', y, x) };
+  }
+  function stairRefs(P, s) {
+    const b = stairPlace(P, s), W = wallsAround(P, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2), d = (r, lo, hi) => r && { ...r, d: r.side > 0 ? lo - faceAt(P, r.line, 1) : faceAt(P, r.line, -1) - hi };
+    return { x: W.x.map(r => d(r, b.x0, b.x1)), y: W.y.map(r => d(r, b.y0, b.y1)) };
+  }
+  function stairFits(P, s) {
+    const b = stairPlace(P, s), e = 2e-3;
+    return !P.walls.some(w => { const l = P.lines[w.line], h = l.t / 2, u = [faceOf(P, w, w.a, -1), faceOf(P, w, w.b, 1)], c = [l.pos - h, l.pos + h], [X, Y] = l.axis === 'x' ? [c, u] : [u, c]; return X[0] < b.x1 - e && X[1] > b.x0 + e && Y[0] < b.y1 - e && Y[1] > b.y0 + e; });
+  }
+  /* Escada nova perto do toque: encosta nas paredes mais próximas e tenta as quatro direções. */
+  function draftStair(P, type, x, y, h) {
+    const W = wallsAround(P, x, y), near = (r, c) => { const [a, b] = r; if (!a || !b) return a || b; return c - faceAt(P, a.line, 1) <= faceAt(P, b.line, -1) - c ? a : b; };
+    const rx = near(W.x, x), ry = near(W.y, y); if (!rx || !ry) return null;
+    const s = { ...newStair(type, h), x: { ...rx, d: 0 }, y: { ...ry, d: 0 } };
+    for (let r = 0; r < 4; r++) { const q = { ...s, rot: r }; if (stairFits(P, q)) return q; }
+    return s;
+  }
+  function stairInfo(s) {
+    const e = s.h / s.n, b = 2 * e + s.p, sp = s.type === 'caracol';
+    return { e, blondel: sp ? null : b, usual: e >= 0.16 - 1e-9 && e <= 0.18 + 1e-9 && (sp || (s.p >= 0.28 - 1e-9 && s.p <= 0.32 + 1e-9 && b >= 0.63 - 1e-9 && b <= 0.65 + 1e-9)) };
+  }
+  function saveStair(P0, s) {
+    const bad = m => ({ ok: false, msg: m }), land = !['reta', 'caracol'].includes(s.type);
+    if (!(Number.isInteger(s.n) && s.n >= 2 && s.n <= 60)) return bad('Confira o número de espelhos: use um número inteiro entre 2 e 60.');
+    if (!(s.h > 0.1 && s.h < 20)) return bad('Confira a altura total.');
+    if (s.type === 'caracol') { if (!(s.dia >= 0.6 && s.dia <= 6)) return bad('Confira o diâmetro.'); if (!(s.giro >= 45 && s.giro <= 720)) return bad('Use um giro entre 45 e 720 graus.'); }
+    else if (!(s.w >= 0.3 && s.w <= 6) || !(s.p >= 0.1 && s.p <= 1.5)) return bad('Confira a largura e o piso do degrau.');
+    if (land && (s.n < 4 || !Number.isInteger(s.k) || s.k < 0 || s.k > s.n - 3)) return bad('Os degraus antes do patamar precisam caber no total de espelhos.');
+    if ((s.type === 'patamar' || s.type === 'U') && !(s.pl >= 0.3 && s.pl <= 6)) return bad('Confira o comprimento do patamar.');
+    if (s.type === 'U' && !(s.gap >= 0 && s.gap <= 5)) return bad('Confira o vão entre os lances.');
+    if (!(s.x.d >= 0) || !(s.y.d >= 0)) return bad('Confira as distâncias até as paredes.');
+    if (!stairFits(P0, s)) return bad('Com essas medidas a escada passa por cima de uma parede.');
+    const P = clone(P0); P.stairs = P.stairs || []; const i = P.stairs.findIndex(e => e.id === s.id), q = clone(s);
+    if (i >= 0) P.stairs[i] = q; else { q.id = nid(P, 'e'); P.stairs.push(q); }
+    return { ok: true, P };
+  }
+  const removeStair = (P0, id) => { const P = clone(P0); P.stairs = (P.stairs || []).filter(s => s.id !== id); return P; };
+
+  /* ---------- Telhados ----------
+     Retângulo preso a quatro linhas de parede. Cada lado: { i: inclinação (0 = empena), b: beiral }. Beirais todos na mesma altura.
+     Cada água é um plano que sobe a partir do seu beiral; o telhado é o mais baixo dos planos em cada ponto. */
+  const SIDES = ['top', 'bottom', 'left', 'right'];
+  function roofLines(P) { const f = a => sorted(P, a).filter(id => hasWall(P, id)); return { x: f('x'), y: f('y') }; }
+  function draftRoof(P, box) {
+    const L = roofLines(P); if (L.x.length < 2 || L.y.length < 2) return null;
+    const near = (ids, c) => ids.reduce((a, b) => (Math.abs(pos(P, b) - c) < Math.abs(pos(P, a) - c) ? b : a));
+    const r = box ? { x0: near(L.x, box[0]), y0: near(L.y, box[1]), x1: near(L.x, box[2]), y1: near(L.y, box[3]) } : { x0: L.x[0], y0: L.y[0], x1: L.x[L.x.length - 1], y1: L.y[L.y.length - 1] };
+    if (r.x0 === r.x1 || r.y0 === r.y1) return null;
+    r.s = {}; SIDES.forEach(k => (r.s[k] = { i: 0, b: roofTouch(P, r, k) ? 0 : 0.5 }));
+    return roofPreset(P, r, 2);
+  }
+  function roofPreset(P, r0, n) {
+    const r = clone(r0), wide = pos(P, r.x1) - pos(P, r.x0) >= pos(P, r.y1) - pos(P, r.y0), cur = Math.max(...SIDES.map(k => r.s[k].i)) || 0.3;
+    const on = n === 4 ? SIDES : (wide ? ['bottom', 'top'] : ['right', 'left']).slice(0, n);
+    SIDES.forEach(k => (r.s[k].i = on.includes(k) ? r.s[k].i || cur : 0)); return r;
+  }
+  /* Outro telhado encostado neste lado, do outro lado da mesma parede? Aí, sem beiral, cada um vai até o eixo. */
+  const RL = { left: ['x0', 'x1', 'y0', 'y1'], right: ['x1', 'x0', 'y0', 'y1'], top: ['y0', 'y1', 'x0', 'x1'], bottom: ['y1', 'y0', 'x0', 'x1'] };
+  const roofTouch = (P, r, k) => { const [a, b, c, d] = RL[k]; return (P.roofs || []).some(o => o.id !== r.id && o[b] === r[a] && pos(P, o[c]) < pos(P, r[d]) - EPS && pos(P, r[c]) < pos(P, o[d]) - EPS); };
+  function roofGeom(P, r) {
+    const s = r.s, end = (k, side) => (s[k].b === 0 && roofTouch(P, r, k) ? pos(P, r[RL[k][0]]) : faceAt(P, r[RL[k][0]], side));
+    const wall = [end('left', -1), end('top', -1), end('right', 1), end('bottom', 1)];
+    const [x0, y0, x1, y1] = [wall[0] - s.left.b, wall[1] - s.top.b, wall[2] + s.right.b, wall[3] + s.bottom.b];
+    const dist = { top: p => p[1] - y0, bottom: p => y1 - p[1], left: p => p[0] - x0, right: p => x1 - p[0] }, on = SIDES.filter(k => s[k].i > 0), z = (k, p) => s[k].i * dist[k](p);
+    const clip = (poly, f) => { const o = []; poly.forEach((a, i) => { const b = poly[(i + 1) % poly.length], u = f(a), v = f(b); if (u <= 1e-9) o.push(a); if ((u < -1e-9 && v > 1e-9) || (u > 1e-9 && v < -1e-9)) { const t = u / (u - v); o.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); } }); return o; };
+    const area = q => Math.abs(q.reduce((t, a, i) => { const b = q[(i + 1) % q.length]; return t + a[0] * b[1] - b[0] * a[1]; }, 0) / 2);
+    const faces = [], edges = [];
+    for (const k of on) {
+      let q = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]; for (const j of on) if (j !== k) q = clip(q, p => z(k, p) - z(j, p));
+      q = q.filter((a, i) => { const b = q[(i + 1) % q.length]; return Math.hypot(a[0] - b[0], a[1] - b[1]) > 1e-6; });
+      if (q.length < 3) continue; const pl = area(q); faces.push({ side: k, i: s[k].i, pts: q.map(p => [p[0], p[1], z(k, p)]), plan: pl, area: pl * Math.hypot(1, s[k].i) });
+      q.forEach((a, n) => { const b = q[(n + 1) % q.length], j = on.find(j => SIDES.indexOf(j) > SIDES.indexOf(k) && [a, b].every(p => Math.abs(z(k, p) - z(j, p)) < 1e-6)); if (!j) return; const za = z(k, a), zb = z(k, b); edges.push({ a, b, kind: Math.abs(za - zb) < 1e-6 ? 'cumeeira' : 'espigao', len: Math.hypot(a[0] - b[0], a[1] - b[1], za - zb) }); });
+    }
+    const height = Math.max(0, ...faces.flatMap(f => f.pts.map(p => p[2])));
+    return { box: [x0, y0, x1, y1], wall, faces, edges, height, area: faces.reduce((t, f) => t + f.area, 0), zAt: p => Math.min(...on.map(k => z(k, p))) };
+  }
+  function saveRoof(P0, r) {
+    const bad = m => ({ ok: false, msg: m });
+    if (!SIDES.every(k => r.s[k].b >= 0 && r.s[k].b <= 5)) return bad('Confira os beirais: use de 0 a 5 m.');
+    if (!SIDES.every(k => r.s[k].i >= 0 && r.s[k].i <= 3)) return bad('Confira a inclinação: use até 300%.');
+    if (!SIDES.some(k => r.s[k].i > 0)) return bad('Escolha pelo menos uma água.');
+    if (SIDES.some(k => r.s[k].i > 0 && r.s[k].i < 0.005)) return bad('A inclinação mínima é 0,5%.');
+    const P = clone(P0); P.roofs = P.roofs || []; const i = P.roofs.findIndex(e => e.id === r.id), q = clone(r);
+    if (i >= 0) P.roofs[i] = q; else { q.id = nid(P, 't'); P.roofs.push(q); }
+    return { ok: true, P };
+  }
+  const removeRoof = (P0, id) => { const P = clone(P0); P.roofs = (P.roofs || []).filter(r => r.id !== id); return P; };
+  function roofsCross(P) { const B = (P.roofs || []).map(r => roofGeom(P, r).box); return B.some((a, i) => B.some((b, j) => j > i && a[0] < b[2] - 0.01 && b[0] < a[2] - 0.01 && a[1] < b[3] - 0.01 && b[1] < a[3] - 0.01)); }
+  /* Faces para a vista em 3D, com z para cima e normal para fora. */
+  function roof3D(P, r) {
+    const G = roofGeom(P, r), h = P.ceil, [a, b, c, d] = G.wall, [x0, y0, x1, y1] = G.box, out = [];
+    const wall = (p, q, n) => out.push({ kind: 'parede', n: [...n, 0], pts: [[...p, 0], [...q, 0], [...q, h], [...p, h]] });
+    wall([a, b], [c, b], [0, -1]); wall([a, d], [c, d], [0, 1]); wall([a, b], [a, d], [-1, 0]); wall([c, b], [c, d], [1, 0]);
+    const gable = (side, p, q, n) => { if (r.s[side].i > 0) return; const ps = [p, q]; G.edges.forEach(e => [e.a, e.b].forEach(v => { if (Math.abs(n[0] * (v[0] - p[0]) + n[1] * (v[1] - p[1])) < 1e-6) ps.push(v); })); ps.sort((u, v) => u[0] - v[0] || u[1] - v[1]); const lo = [ps[0], ps[ps.length - 1]];
+      out.push({ kind: 'empena', n: [...n, 0], pts: [[...lo[0], h], ...ps.map(v => [v[0], v[1], h + G.zAt(v)]), [...lo[1], h]] }); };
+    gable('top', [x0, y0], [x1, y0], [0, -1]); gable('bottom', [x0, y1], [x1, y1], [0, 1]); gable('left', [x0, y0], [x0, y1], [-1, 0]); gable('right', [x1, y0], [x1, y1], [1, 0]);
+    const N = { top: i => [0, -i, 1], bottom: i => [0, i, 1], left: i => [-i, 0, 1], right: i => [i, 0, 1] };
+    G.faces.forEach(f => out.push({ kind: 'agua', n: N[f.side](f.i), pts: f.pts.map(p => [p[0], p[1], h + p[2]]) }));
+    return out;
+  }
+
   /* ---------- Nomes dos cômodos ---------- */
   function roomLabels(P, T) {
     const out = {}, taken = new Set();
@@ -574,6 +707,7 @@
     return l.axis === 'x' ? { h: [c, s], u: [0, u], n: [o.side, 0], w: o.w } : { h: [s, c], u: [u, 0], n: [0, o.side], w: o.w };
   }
 
+  const centroid = q => { let A = 0, x = 0, y = 0; q.forEach((a, i) => { const b = q[(i + 1) % q.length], c = a[0] * b[1] - b[0] * a[1]; A += c; x += (a[0] + b[0]) * c; y += (a[1] + b[1]) * c; }); return [x / (3 * A), y / (3 * A)]; };
   const fmt = (v, d = 2) => v.toFixed(d).replace('.', ',');
 
   /* Cotas da planta: internas por cômodo (sem repetir) e totais externas. */
@@ -607,12 +741,14 @@
     const poly = (ly, pts) => { g(0, 'POLYLINE', 8, ly, 66, 1, 10, 0, 20, 0, 30, 0, 70, 1); pts.forEach(p => g(0, 'VERTEX', 8, ly, 10, p[0], 20, p[1], 30, 0)); g(0, 'SEQEND', 8, ly); };
     const outSide = (w, q) => { const r = T.runs.find(e => e.line === w.line && e.region === T.outer); return r ? r.side : q.side; };
     const xs = [], ys = []; solids(P).forEach(l => l.forEach(p => { xs.push(p[0]); ys.push(p[1]); }));
+    const stairs = P.stairs || [], roofs = (P.roofs || []).map(r => roofGeom(P, r));
     const x0 = Math.min(...xs, 0), x1 = Math.max(...xs, 1), y0 = Math.min(...ys, 0), y1 = Math.max(...ys, 1);
 
+    const shift = roofs.length ? x1 + 4 + Math.max(0, ...roofs.map(r => x0 - r.box[0])) - x0 : 0;
     g(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1009', 9, '$DWGCODEPAGE', 3, 'ANSI_1252', 9, '$EXTMIN', 10, X(x0 - 1.5), 20, Y(y1 + 3), 30, 0,
-      9, '$EXTMAX', 10, X(x1 + 1.5), 20, Y(y0 - 1.5), 30, 0, 9, '$LUNITS', 70, 2, 9, '$LUPREC', 70, P.unit === 'm' ? 2 : 0, 9, '$DIMSTYLE', 2, 'STANDARD',
+      9, '$EXTMAX', 10, X(roofs.length ? x1 + shift + 1.5 : x1 + 1.5), 20, Y(y0 - 1.5), 30, 0, 9, '$LUNITS', 70, 2, 9, '$LUPREC', 70, P.unit === 'm' ? 2 : 0, 9, '$DIMSTYLE', 2, 'STANDARD',
       9, '$DIMTXT', 40, D(H), 9, '$DIMASZ', 40, D(H * 0.7), 9, '$DIMTSZ', 40, D(H * 0.5), 9, '$DIMEXO', 40, D(H * 0.6), 9, '$DIMEXE', 40, D(H * 0.6), 9, '$DIMTAD', 70, 1, 9, '$DIMTIH', 70, 0, 9, '$DIMTOH', 70, 0, 0, 'ENDSEC');
-    const LY = [['0', 7], ['ARQ-PAREDE', 7], ['ARQ-PORTA', 3], ['ARQ-JANELA', 5], ['ARQ-COTA', 1], ['ARQ-TEXTO', 2], ['ARQ-PENDENCIA', 6]];
+    const LY = [['0', 7], ['ARQ-PAREDE', 7], ['ARQ-PORTA', 3], ['ARQ-JANELA', 5], ['ARQ-COTA', 1], ['ARQ-TEXTO', 2], ['ARQ-ESCADA', 4], ['ARQ-TELHADO', 30], ['ARQ-TELHADO-PAREDE', 8], ['ARQ-PENDENCIA', 6]];
     g(0, 'SECTION', 2, 'TABLES', 0, 'TABLE', 2, 'LTYPE', 70, 1, 0, 'LTYPE', 2, 'CONTINUOUS', 70, 0, 3, 'Solid line', 72, 65, 73, 0, 40, 0, 0, 'ENDTAB');
     g(0, 'TABLE', 2, 'LAYER', 70, LY.length); LY.forEach(([a, c]) => g(0, 'LAYER', 2, a, 70, 0, 62, c, 6, 'CONTINUOUS')); g(0, 'ENDTAB');
     g(0, 'TABLE', 2, 'STYLE', 70, 1, 0, 'STYLE', 2, 'STANDARD', 70, 0, 40, 0, 41, 1, 50, 0, 71, 0, 42, D(H), 3, 'arial.ttf', 4, '', 0, 'ENDTAB');
@@ -667,6 +803,24 @@
       g(0, 'DIMENSION', 8, 'ARQ-COTA', 2, '*D' + (i + 1), 10, X(q.l2[0]), 20, Y(q.l2[1]), 30, 0, 11, X(m[0]), 21, Y(m[1]), 31, 0, 70, 0, 3, 'STANDARD',
         13, X(q.e1[0]), 23, Y(q.e1[1]), 33, 0, 14, X(q.e2[0]), 24, Y(q.e2[1]), 34, 0, 50, q.h ? 0 : 90);
     });
+    const arrow = (ly, pts, dx = 0) => { for (let i = 1; i < pts.length; i++) line(ly, X(pts[i - 1][0] + dx), Y(pts[i - 1][1]), X(pts[i][0] + dx), Y(pts[i][1]));
+      const [a, b] = pts.slice(-2), t = Math.atan2(b[1] - a[1], b[0] - a[0]); for (const q of [2.6, -2.6]) line(ly, X(b[0] + dx), Y(b[1]), X(b[0] + dx + H * 1.2 * Math.cos(t + q)), Y(b[1] + H * 1.2 * Math.sin(t + q))); };
+    stairs.forEach((s, i) => { const b = stairPlace(P, s), q = b.arrow[0], q2 = b.arrow[1], v = Math.abs(q2[0] - q[0]) < Math.abs(q2[1] - q[1]);
+      b.lines.forEach(l => line('ARQ-ESCADA', X(l[0]), Y(l[1]), X(l[2]), Y(l[3]))); b.circles.forEach(c => g(0, 'CIRCLE', 8, 'ARQ-ESCADA', 10, X(c[0]), 20, Y(c[1]), 30, 0, 40, D(c[2]))); arrow('ARQ-ESCADA', b.arrow);
+      const m = s.type === 'caracol' ? [(b.x0 + b.x1) / 2, b.y1 + H * 1.2] : [q[0] + Math.sign(q2[0] - q[0]) * (v ? 0 : H * 4) + (v ? H : 0), q[1] + Math.sign(q2[1] - q[1]) * (v ? H * 4 : 0) - (v ? 0 : H)];
+      text('ARQ-ESCADA', X(m[0]), Y(m[1]), H * 0.9, 'E' + (i + 1) + ' SOBE', v && s.type !== 'caracol' ? 90 : 0); });
+    if (roofs.length) {
+      const XR = v => X(v + shift), ly = 'ARQ-TELHADO', bot = Math.max(y1, ...roofs.map(r => r.box[3]));
+      solids(P).forEach(l => poly('ARQ-TELHADO-PAREDE', l.map(p => [XR(p[0]), Y(p[1])])));
+      roofs.forEach(r => { const [a, b, c, d] = r.box; poly(ly, [[a, b], [c, b], [c, d], [a, d]].map(p => [XR(p[0]), Y(p[1])]));
+        r.edges.forEach(e => line(ly, XR(e.a[0]), Y(e.a[1]), XR(e.b[0]), Y(e.b[1])));
+        r.faces.forEach(f => { const m = centroid(f.pts), u = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] }[f.side], v = !!u[1]; arrow(ly, [[m[0] - u[0] * 0.4, m[1] - u[1] * 0.4], [m[0] + u[0] * 0.4, m[1] + u[1] * 0.4]], shift); text(ly, XR(m[0] - (v ? H * 1.1 : 0)), Y(m[1] - (v ? 0 : H * 1.1)), H * 0.9, 'i = ' + fmt(f.i * 100, 1).replace(',0', '') + '%', v ? 90 : 0); }); });
+      let ry = bot + 1.6; const rr = (s, k = 1, l = 'ARQ-TEXTO') => { text(l, XR(x0), Y(ry), H * k, s, 0, false); ry += H * 1.9 * k; };
+      rr('PLANTA DE COBERTURA', 1.4); rr('ESCALA 1/' + P.scale + ' - BEIRAIS NA MESMA ALTURA');
+      roofs.forEach((r, i) => { const sum = k => r.edges.filter(e => e.kind === k).reduce((t, e) => t + e.len, 0), c = sum('cumeeira'), h = sum('espigao');
+        rr('T' + (i + 1) + ': ' + r.faces.length + (r.faces.length > 1 ? ' águas' : ' água') + ', área inclinada ' + fmt(r.area) + ' m², altura ' + fmt(r.height) + ' m' + (c ? ', cumeeira ' + fmt(c) + ' m' : '') + (h ? ', espigões ' + fmt(h) + ' m' : '')); });
+      if (roofsCross(P)) rr('ATENÇÃO: telhados se cruzam; encontros (rincões) e áreas não foram ajustados', 1, 'ARQ-PENDENCIA');
+    }
     T.rooms.forEach((r, i) => {
       const l = labels[r.r] || {};
       text('ARQ-TEXTO', X(r.cx), Y(r.cy - H * 1.6), H * 1.2, (l.name || 'Cômodo ' + (i + 1)).toUpperCase());
@@ -679,6 +833,7 @@
     row('PLANTA BAIXA - ESCALA 1/' + P.scale + ' - UNIDADE: ' + P.unit);
     if (P.ops.length) { ty += H; row('QUADRO DE ESQUADRIAS (LARGURA x ALTURA / PEITORIL)');
       P.ops.forEach(q => row(names[q.id] + '  ' + fmt(q.w) + ' x ' + fmt(q.h) + (q.sill ? ' / ' + fmt(q.sill) : ''))); }
+    if (stairs.length) { ty += H; row('ESCADAS'); stairs.forEach((s, i) => { const f = stairInfo(s); row('E' + (i + 1) + '  ' + STAIR[s.type] + ': ' + s.n + ' espelhos de ' + fmt(f.e * 100, 1) + ' cm, ' + (s.type === 'caracol' ? 'diâmetro ' + fmt(s.dia) + ' m' : 'piso ' + fmt(s.p * 100, 1) + ' cm, largura ' + fmt(s.w) + ' m') + ', altura ' + fmt(s.h) + ' m'); }); }
     const sq = A.square.filter(e => e.count);
     if (sq.length) { ty += H; row('DIAGONAIS MEDIDAS EM CAMPO (DESCENDO E SUBINDO PARA A DIREITA)');
       sq.forEach(e => { const i = T.rooms.findIndex(r => r.r === e.r), v = e.d.map(d => (d && d.val != null ? fmt(d.val) : '-'));
@@ -691,6 +846,7 @@
       if (A.opsPending.length) row(A.opsPending.length + ' abertura(s) sem posição confirmada', 1, 'ARQ-PENDENCIA');
       A.skew.forEach(e => { const i = T.rooms.findIndex(r => r.r === e.r); row(((labels[e.r] || {}).name || 'Cômodo ' + (i + 1)) + ': ' + ({ skew: 'fora de esquadro, diagonais com ' + fmt(Math.abs(e.gap)) + ' m de diferença', off1: 'uma diagonal não bate com os lados (' + fmt(Math.abs(e.gap)) + ' m)', sides: 'diagonais iguais, mas não batem com os lados (' + fmt(Math.abs(e.gap)) + ' m)' }[e.state]) + ' - desenhado a 90 graus', 1, 'ARQ-PENDENCIA'); });
       if (tilts.length) row(tilts.length + ' parede(s) inclinada(s) na obra, com linha de eixo nesta cor - desenhada(s) a 90 graus', 1, 'ARQ-PENDENCIA');
+      if (A.stairBad.length) row(A.stairBad.length + ' escada(s) sobre parede: conferir medidas', 1, 'ARQ-PENDENCIA');
       if (A.loose) row('Paredes sem ligação com o restante', 1, 'ARQ-PENDENCIA'); }
     g(0, 'ENDSEC', 0, 'EOF');
     return o.join('\r\n') + '\r\n';
@@ -717,5 +873,5 @@
   }
 
   return { newProject, clone, topology, analyze, setMeasure, removeMeasure, setThickness, addStroke, eraseSegment, addOpening, opSpan, opRefs, opFits, opNames,
-    roomLabels, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, toggleTilt, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
+    roomLabels, centroid, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, toggleTilt, STAIR, draftStair, stairPlace, stairRefs, stairFits, stairInfo, stairK, saveStair, removeStair, SIDES, draftRoof, roofPreset, roofGeom, roof3D, roofsCross, saveRoof, removeRoof, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
 });
