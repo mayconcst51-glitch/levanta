@@ -9,6 +9,8 @@
   else root.Core = f();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
+  /* Número da versão: tem de ser o mesmo do sw.js (o teste confere). */
+  const VERSION = 10;
   const other = a => (a === 'x' ? 'y' : 'x');
   const clone = o => JSON.parse(JSON.stringify(o));
   const EPS = 1e-6;
@@ -1053,6 +1055,7 @@
     let ty = y1 + 1.6; const row = (s, k = 1, ly = 'ARQ-TEXTO') => { text(ly, X(x0), Y(ty), H * k, s, 0, false); ty += H * 1.9 * k; };
     row(P.name.toUpperCase(), 1.4); if (P.addr) row(P.addr);
     row('PLANTA BAIXA - ESCALA 1/' + P.scale + ' - UNIDADE: ' + P.unit);
+    row('GERADO NO LEVANTA, VERSÃO ' + VERSION, 0.8);
     if (P.ops.length) { ty += H; row('QUADRO DE ESQUADRIAS (LARGURA x ALTURA / PEITORIL)');
       P.ops.forEach(q => row(names[q.id] + '  ' + fmt(q.w) + ' x ' + fmt(q.h) + (q.sill ? ' / ' + fmt(q.sill) : ''))); }
     if (stairs.length) { ty += H; row('ESCADAS'); stairs.forEach((s, i) => { const f = stairInfo(s); row('E' + (i + 1) + '  ' + STAIR[s.type] + ': ' + s.n + ' espelhos de ' + fmt(f.e * 100, 1) + ' cm, ' + (s.type === 'caracol' ? 'diâmetro ' + fmt(s.dia) + ' m' : 'piso ' + fmt(s.p * 100, 1) + ' cm, largura ' + fmt(s.w) + ' m') + ', altura ' + fmt(s.h) + ' m'); }); }
@@ -1097,5 +1100,5 @@
   }
 
   return { newProject, clone, topology, analyze, setMeasure, removeMeasure, setThickness, addStroke, eraseSegment, addOpening, opSpan, opRefs, opFits, opNames,
-    roomLabels, centroid, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, boxAt, hitBox, inRegion, toggleTilt, tiltState, view, geo, STAIR, draftStair, stairPlace, stairRefs, stairFits, stairInfo, stairK, saveStair, removeStair, SIDES, draftRoof, roofPreset, roofGeom, roof3D, roofsCross, saveRoof, removeRoof, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
+    roomLabels, centroid, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, VERSION, boxAt, hitBox, inRegion, toggleTilt, tiltState, view, geo, STAIR, draftStair, stairPlace, stairRefs, stairFits, stairInfo, stairK, saveStair, removeStair, SIDES, draftRoof, roofPreset, roofGeom, roof3D, roofsCross, saveRoof, removeRoof, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
 });

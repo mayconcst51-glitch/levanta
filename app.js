@@ -33,13 +33,15 @@
 
   /* ---------- Tela inicial ---------- */
   function home() {
-    P = null; closeSheet(); $('#editor').hidden = true; const h = $('#home'); h.hidden = false;
+    P = null; closeSheet(); if (newV) $('#toast').hidden = true; $('#editor').hidden = true; const h = $('#home'); h.hidden = false;
     const L = db.all().sort((a, b) => b.updated - a.updated);
-    h.innerHTML = `<h1>Levantamentos</h1><p class="sub">${L.length ? 'Tudo fica salvo neste aparelho.' : 'Risque a planta com o dedo, digite as medidas da trena e saia da obra sabendo que nada faltou.'}</p>` +
+    h.innerHTML = updCard() + `<h1>Levantamentos</h1><p class="sub">${L.length ? 'Tudo fica salvo neste aparelho.' : 'Risque a planta com o dedo, digite as medidas da trena e saia da obra sabendo que nada faltou.'}</p>` +
       (store ? '' : '<p class="note bad">Este navegador não permite salvar. Exporte um backup antes de fechar.</p>') +
       (L.length ? `<ul class="list">${L.map(p => { const a = C.analyze(p), r = C.topology(p).rooms.length;
         return `<li><button data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>${p.addr ? esc(p.addr) + ' · ' : ''}${r} ${r === 1 ? 'cômodo' : 'cômodos'} · ${summary(a, p)} · ${new Date(p.updated).toLocaleDateString('pt-BR')}</small></button></li>`; }).join('')}</ul>` : '') +
-      `<div class="fab"><button class="btn" id="hNew">Novo levantamento</button><button class="btn sec" id="hImp">Abrir backup</button></div>` + (inClaude ? '<p class="share"><claude-share></claude-share></p>' : '');
+      `<div class="fab"><button class="btn" id="hNew">Novo levantamento</button><button class="btn sec" id="hImp">Abrir backup</button></div>` + (inClaude ? '<p class="share"><claude-share></claude-share></p>' : '') +
+      `<p class="ver">Versão ${C.VERSION}${canUpd ? ' <button id="hUpd">Procurar atualização</button>' : ''}</p>`; bindUpd(h);
+    if (canUpd) $('#hUpd').onclick = () => lookUpd(true);
     h.querySelectorAll('[data-id]').forEach(b => (b.onclick = () => open(db.all().find(p => p.id === b.dataset.id))));
     $('#hNew').onclick = () => { const n = db.all().length + 1; const p = C.newProject('Levantamento ' + n); db.put(p); open(p); };
     $('#hImp').onclick = () => { const f = document.createElement('input'); f.type = 'file'; f.accept = '.json,application/json';
@@ -416,6 +418,20 @@
   }
   /* ---------- Publicado no Claude: lá o navegador bloqueia downloads comuns e a extensão .dxf ---------- */
   const inClaude = !!(window.claude && typeof window.claude.use === 'function');
+
+  /* ---------- Atualização do app ----------
+     O sw.js baixa a versão nova inteira em segundo plano; a troca só acontece quando a pessoa toca no botão. */
+  const canUpd = !inClaude && 'serviceWorker' in navigator && /^https?:/.test(location.protocol); let newV = 0, lastUpd = 0;
+  const updCard = () => (newV ? `<div class="upd"><div><b>Nova versão pronta</b><small>Versão ${newV}. Seus levantamentos continuam salvos.</small></div><button class="btn" data-upd>Atualizar agora</button></div>` : '');
+  const bindUpd = el => el.querySelectorAll('[data-upd]').forEach(b => (b.onclick = () => location.reload()));
+  /* Pergunta ao sw.js ativo qual versão ele guarda. Só é maior que a da tela depois de baixar tudo. */
+  async function readyUpd() { const reg = await navigator.serviceWorker.getRegistration(), w = reg && reg.active; if (!w) return;
+    const n = await new Promise(ok => { const c = new MessageChannel(); c.port1.onmessage = e => ok(+e.data || 0); setTimeout(() => ok(0), 3000); w.postMessage('versao', [c.port2]); });
+    if (n <= C.VERSION || n === newV) return; newV = n; if (P) toast('Nova versão pronta. Volte à lista de levantamentos para atualizar.'); else home(); }
+  async function lookUpd(say) { if (!canUpd || (!say && Date.now() - lastUpd < 60000)) return; lastUpd = Date.now(); if (say) toast('Procurando atualização…');
+    try { const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }); await reg.update(); await readyUpd();
+      if (say && !newV) { const dl = reg.installing || reg.waiting; if (dl) { toast('Baixando a versão nova. Espere o aviso.'); dl.addEventListener('statechange', () => { if (dl.state === 'redundant' && !newV) toast('Não consegui baixar a versão nova. Tente de novo com sinal melhor.'); }); } else toast('Você já está na versão mais nova.'); } }
+    catch (e) { if (say) toast('Não consegui procurar agora. Confira a internet e tente de novo.'); } }
   let dl; const dlReady = inClaude ? window.claude.use('downloads').then(d => (dl = d || null), () => (dl = null)) : null;
   async function sendClaude(name, data) {
     if (dl === undefined) await Promise.race([dlReady, new Promise(r => setTimeout(r, 6000))]);
@@ -435,18 +451,20 @@
   const slug = () => P.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'levantamento';
   function exportSheet() {
     const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas'); if (A.stairBad.length) w.push('escada em cima de parede'); if (A.tiltOff.length) w.push(plural(A.tiltOff.length, 'parede inclinada desenhada a 90°', 'paredes inclinadas desenhadas a 90°')); if (A.skew.length) w.push(plural(A.skew.length, 'cômodo com esquadro a conferir', 'cômodos com esquadro a conferir'));
-    const s = sheet('Exportar', e ? '<p class="sub">Desenhe pelo menos uma parede para exportar.</p>' : `${w.length ? `<div class="note"><b>O levantamento tem pendências:</b> ${w.join('; ')}. O aviso também vai no desenho.</div>` : ''}
+    const s = sheet('Exportar', e ? '<p class="sub">Desenhe pelo menos uma parede para exportar.</p>' : `${updCard()}${w.length ? `<div class="note"><b>O levantamento tem pendências:</b> ${w.join('; ')}. O aviso também vai no desenho.</div>` : ''}
       <p class="f">Unidade do desenho</p><div class="seg" id="xU">${['m', 'cm', 'mm'].map(u => `<button data-u="${u}">${u}</button>`).join('')}</div><p class="f">Escala dos textos e cotas</p><div class="seg" id="xS">${[50, 75, 100].map(u => `<button data-s="${u}">1/${u}</button>`).join('')}</div>
       <div class="row"><button class="btn" id="xD">Planta em DXF (AutoCAD)</button></div><div class="row"><button class="btn sec" id="xJ">Backup do levantamento</button></div>`); if (e) return;
     const m = () => { s.querySelectorAll('[data-u]').forEach(b => b.setAttribute('aria-pressed', b.dataset.u === P.unit)); s.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.s === P.scale)); }; m();
     s.querySelectorAll('[data-u]').forEach(b => (b.onclick = () => { P.unit = b.dataset.u; db.put(P); m(); })); s.querySelectorAll('[data-s]').forEach(b => (b.onclick = () => { P.scale = +b.dataset.s; db.put(P); m(); }));
-    $('#xD').onclick = () => send(slug() + '.dxf', C.dxfBytes(P), 'application/dxf'); $('#xJ').onclick = () => send(slug() + '.json', JSON.stringify(P), 'application/json');
+    bindUpd(s); $('#xD').onclick = () => send(slug() + '.dxf', C.dxfBytes(P), 'application/dxf'); $('#xJ').onclick = () => send(slug() + '.json', JSON.stringify(P), 'application/json');
   }
 
   for (const [b, i, f] of [['#bBack', I.back, home], ['#bUndo', I.undo, () => step(undo, redo)], ['#bRedo', I.redo, () => step(redo, undo)], ['#bFit', I.fit, () => { fit(); draw(); }]]) { $(b).innerHTML = i; $(b).onclick = f; }
   $('#bTitle').onclick = projectSheet; $('#bExport').onclick = exportSheet;
   addEventListener('resize', () => { if (P) { size(); draw(); } });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  if (!inClaude && 'serviceWorker' in navigator && /^https?:/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (canUpd) { navigator.serviceWorker.addEventListener('controllerchange', readyUpd); lookUpd();
+    /* O iPhone costuma só acordar o app, sem abrir de novo: procura também quando ele volta para a tela ou o sinal volta. */
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) lookUpd(); }); addEventListener('online', () => lookUpd()); }
   home();
 })();
