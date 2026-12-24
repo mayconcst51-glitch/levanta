@@ -1,6 +1,6 @@
 /* Guarda o app inteiro no aparelho: depois da primeira abertura, funciona sem sinal.
    O número tem de ser o mesmo de VERSION em core.js. */
-const N = 10, V = 'levanta-' + N, F = ['./', 'index.html', 'app.css', 'core.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const N = 11, V = 'levanta-' + N, F = ['./', 'index.html', 'app.css', 'core.js', 'app.js', 'teste.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 /* Se o sinal cair no meio, joga fora o que baixou e fica na versão que já funciona. */
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(F.map(u => new Request(u, { cache: 'reload' })))).catch(x => caches.delete(V).then(() => { throw x; })).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n.startsWith('levanta-') && n !== V).map(n => caches.delete(n)))).then(() => self.clients.claim())));

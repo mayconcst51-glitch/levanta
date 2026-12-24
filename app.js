@@ -33,14 +33,15 @@
 
   /* ---------- Tela inicial ---------- */
   function home() {
-    P = null; closeSheet(); if (newV) $('#toast').hidden = true; $('#editor').hidden = true; const h = $('#home'); h.hidden = false;
+    P = null; Teste.hide(); closeSheet(); if (newV) $('#toast').hidden = true; $('#editor').hidden = true; const h = $('#home'); h.hidden = false;
     const L = db.all().sort((a, b) => b.updated - a.updated);
-    h.innerHTML = updCard() + `<h1>Levantamentos</h1><p class="sub">${L.length ? 'Tudo fica salvo neste aparelho.' : 'Risque a planta com o dedo, digite as medidas da trena e saia da obra sabendo que nada faltou.'}</p>` +
+    h.innerHTML = `<div class="tabs" role="tablist"><button role="tab" aria-selected="true">Levantamentos</button><button role="tab" aria-selected="false" id="hTest">Teste</button></div>` + updCard() + `<h1>Levantamentos</h1><p class="sub">${L.length ? 'Tudo fica salvo neste aparelho.' : 'Risque a planta com o dedo, digite as medidas da trena e saia da obra sabendo que nada faltou.'}</p>` +
       (store ? '' : '<p class="note bad">Este navegador não permite salvar. Exporte um backup antes de fechar.</p>') +
       (L.length ? `<ul class="list">${L.map(p => { const a = C.analyze(p), r = C.topology(p).rooms.length;
         return `<li><button data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>${p.addr ? esc(p.addr) + ' · ' : ''}${r} ${r === 1 ? 'cômodo' : 'cômodos'} · ${summary(a, p)} · ${new Date(p.updated).toLocaleDateString('pt-BR')}</small></button></li>`; }).join('')}</ul>` : '') +
       `<div class="fab"><button class="btn" id="hNew">Novo levantamento</button><button class="btn sec" id="hImp">Abrir backup</button></div>` + (inClaude ? '<p class="share"><claude-share></claude-share></p>' : '') +
       `<p class="ver">Versão ${C.VERSION}${canUpd ? ' <button id="hUpd">Procurar atualização</button>' : ''}</p>`; bindUpd(h);
+    $('#hTest').onclick = () => { h.hidden = true; Teste.show(); };
     if (canUpd) $('#hUpd').onclick = () => lookUpd(true);
     h.querySelectorAll('[data-id]').forEach(b => (b.onclick = () => open(db.all().find(p => p.id === b.dataset.id))));
     $('#hNew').onclick = () => { const n = db.all().length + 1; const p = C.newProject('Levantamento ' + n); db.put(p); open(p); };
@@ -427,7 +428,7 @@
   /* Pergunta ao sw.js ativo qual versão ele guarda. Só é maior que a da tela depois de baixar tudo. */
   async function readyUpd() { const reg = await navigator.serviceWorker.getRegistration(), w = reg && reg.active; if (!w) return;
     const n = await new Promise(ok => { const c = new MessageChannel(); c.port1.onmessage = e => ok(+e.data || 0); setTimeout(() => ok(0), 3000); w.postMessage('versao', [c.port2]); });
-    if (n <= C.VERSION || n === newV) return; newV = n; if (P) toast('Nova versão pronta. Volte à lista de levantamentos para atualizar.'); else home(); }
+    if (n <= C.VERSION || n === newV) return; newV = n; if (P || Teste.on()) toast('Nova versão pronta. Volte à lista de levantamentos para atualizar.'); else home(); }
   async function lookUpd(say) { if (!canUpd || (!say && Date.now() - lastUpd < 60000)) return; lastUpd = Date.now(); if (say) toast('Procurando atualização…');
     try { const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }); await reg.update(); await readyUpd();
       if (say && !newV) { const dl = reg.installing || reg.waiting; if (dl) { toast('Baixando a versão nova. Espere o aviso.'); dl.addEventListener('statechange', () => { if (dl.state === 'redundant' && !newV) toast('Não consegui baixar a versão nova. Tente de novo com sinal melhor.'); }); } else toast('Você já está na versão mais nova.'); } }
@@ -462,6 +463,7 @@
   for (const [b, i, f] of [['#bBack', I.back, home], ['#bUndo', I.undo, () => step(undo, redo)], ['#bRedo', I.redo, () => step(redo, undo)], ['#bFit', I.fit, () => { fit(); draw(); }]]) { $(b).innerHTML = i; $(b).onclick = f; }
   $('#bTitle').onclick = projectSheet; $('#bExport').onclick = exportSheet;
   addEventListener('resize', () => { if (P) { size(); draw(); } });
+  Teste.init({ toast, home, send: p => { $('#home').hidden = true; C.syncLabels(p); db.put(p); open(p); } });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if (canUpd) { navigator.serviceWorker.addEventListener('controllerchange', readyUpd); lookUpd();
     /* O iPhone costuma só acordar o app, sem abrir de novo: procura também quando ele volta para a tela ou o sinal volta. */

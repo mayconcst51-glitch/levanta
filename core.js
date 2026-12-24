@@ -10,7 +10,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
   /* Número da versão: tem de ser o mesmo do sw.js (o teste confere). */
-  const VERSION = 10;
+  const VERSION = 11;
   const other = a => (a === 'x' ? 'y' : 'x');
   const clone = o => JSON.parse(JSON.stringify(o));
   const EPS = 1e-6;
