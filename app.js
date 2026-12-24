@@ -1,0 +1,268 @@
+(function () {
+  'use strict';
+  const C = window.Core, $ = s => document.querySelector(s), KEY = 'levanta.v1.';
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const ic = d => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+  const I = { back: ic('<path d="M15 5l-7 7 7 7"/>'), undo: ic('<path d="M8 5L4 9l4 4"/><path d="M4 9h10a6 6 0 010 12h-3"/>'), redo: ic('<path d="M16 5l4 4-4 4"/><path d="M20 9H10a6 6 0 000 12h3"/>'),
+    x: ic('<path d="M6 6l12 12M18 6L6 18"/>'), fit: ic('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'), del: ic('<path d="M9 6h11v12H9l-6-6z"/><path d="M12 10l4 4M16 10l-4 4"/>'),
+    draw: ic('<path d="M4 20l1-5L16 4l4 4L9 19z"/>'), pan: ic('<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>'),
+    door: ic('<path d="M4 20V5M4 5a15 15 0 0115 15M2 20h20"/>'), window: ic('<path d="M3 8h18v8H3zM3 12h18"/>'), gap: ic('<path d="M3 8h5v8H3M21 8h-5v8h5"/>'), erase: ic('<path d="M5 14L14 5l6 6-8 8H8z"/><path d="M10 9l6 6"/>') };
+  const COL = { ink: '#10231f', mute: '#5a6b66', go: '#0a7a5c', warn: '#9a4a00', bad: '#b3192b', win: '#0b5cad' };
+
+  let P = null, T, A, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], stroke = null, focus = null, walk = false;
+  const cv = $('#cv'), g = cv.getContext('2d');
+
+  /* ---------- Armazenamento ---------- */
+  const mem = {}; let store = null;
+  try { localStorage.setItem(KEY + 't', '1'); localStorage.removeItem(KEY + 't'); store = localStorage; } catch (e) { /* memória */ }
+  const db = {
+    all() { const o = []; if (!store) return Object.values(mem).map(s => JSON.parse(s));
+      for (let i = 0; i < store.length; i++) { const k = store.key(i); if (k.startsWith(KEY)) try { o.push(JSON.parse(store.getItem(k))); } catch (e) { /* ignora corrompido */ } } return o; },
+    put(p) { const s = JSON.stringify(p); if (!store) { mem[p.id] = s; return; } try { store.setItem(KEY + p.id, s); } catch (e) { toast('Não foi possível salvar: memória do aparelho cheia. Exporte um backup agora.'); } },
+    del(id) { if (store) store.removeItem(KEY + id); else delete mem[id]; } };
+
+  let tt; function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(tt); tt = setTimeout(() => (t.hidden = true), 4200); }
+
+  function commit(N) {
+    undo.push(JSON.stringify(P)); if (undo.length > 80) undo.shift(); redo = [];
+    P = N; C.syncLabels(P); P.updated = Date.now(); db.put(P); refresh();
+  }
+  function refresh() { T = C.topology(P); A = C.analyze(P, T); paintStatus(); draw();
+    $('#bTitle').textContent = P.name; $('#bUndo').disabled = !undo.length; $('#bRedo').disabled = !redo.length; }
+  function step(from, to) { if (!from.length) return; to.push(JSON.stringify(P)); P = JSON.parse(from.pop()); db.put(P); refresh(); }
+
+  /* ---------- Tela inicial ---------- */
+  function home() {
+    P = null; closeSheet(); $('#editor').hidden = true; const h = $('#home'); h.hidden = false;
+    const L = db.all().sort((a, b) => b.updated - a.updated);
+    h.innerHTML = `<h1>Levantamentos</h1><p class="sub">${L.length ? 'Tudo fica salvo neste aparelho.' : 'Risque a planta com o dedo, digite as medidas da trena e saia da obra sabendo que nada faltou.'}</p>` +
+      (store ? '' : '<p class="note bad">Este navegador não permite salvar. Exporte um backup antes de fechar.</p>') +
+      (L.length ? `<ul class="list">${L.map(p => { const a = C.analyze(p), r = C.topology(p).rooms.length;
+        return `<li><button data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>${p.addr ? esc(p.addr) + ' · ' : ''}${r} ${r === 1 ? 'cômodo' : 'cômodos'} · ${summary(a, p)} · ${new Date(p.updated).toLocaleDateString('pt-BR')}</small></button></li>`; }).join('')}</ul>` : '') +
+      `<div class="fab"><button class="btn" id="hNew">Novo levantamento</button><button class="btn sec" id="hImp">Abrir backup</button></div>` + (inClaude ? '<p class="share"><claude-share></claude-share></p>' : '');
+    h.querySelectorAll('[data-id]').forEach(b => (b.onclick = () => open(db.all().find(p => p.id === b.dataset.id))));
+    $('#hNew').onclick = () => { const n = db.all().length + 1; const p = C.newProject('Levantamento ' + n); db.put(p); open(p); };
+    $('#hImp').onclick = () => { const f = document.createElement('input'); f.type = 'file'; f.accept = '.json,application/json';
+      f.onchange = async () => { try { const p = JSON.parse(await f.files[0].text()); C.solids(p); C.analyze(p); C.toDXF(p); if (p.v !== 1) throw 0;
+        if (db.all().some(q => q.id === p.id)) { p.id = C.newProject().id; p.name += ' (cópia)'; } db.put(p); open(p); } catch (e) { toast('Esse arquivo não é um backup válido do Levanta.'); } }; f.click(); };
+  }
+  const plural = (n, a, b) => n + ' ' + (n === 1 ? a : b);
+  function summary(a, p) { if (!p.walls.length) return 'vazio'; if (a.conflicts.length) return 'há medidas que não fecham'; const n = a.missing.length + a.opsPending.length; return n ? plural(n, 'pendência', 'pendências') : a.loose ? 'paredes soltas' : 'completo'; }
+  function open(p) { P = p; undo = []; redo = []; tool = p.walls.length ? 'pan' : 'draw'; $('#home').hidden = true; $('#editor').hidden = false; tools(); size(); fit(); refresh(); }
+
+  /* ---------- Desenho ---------- */
+  const sx = x => x * V.k + V.x, sy = y => y * V.k + V.y, wx = x => (x - V.x) / V.k, wy = y => (y - V.y) / V.k;
+  let CW = 1, CH = 1;
+  function size() { const r = $('#stage').getBoundingClientRect(), d = window.devicePixelRatio || 1; CW = r.width; CH = r.height; cv.width = CW * d; cv.height = CH * d; g.setTransform(d, 0, 0, d, 0, 0); }
+  function bounds() { const l = Object.values(P.lines), x = l.filter(e => e.axis === 'x').map(e => e.pos), y = l.filter(e => e.axis === 'y').map(e => e.pos); return x.length && y.length ? [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)] : null; }
+  function fit() { const b = bounds(); if (!b) { V = { k: CW / 11, x: CW / 22, y: CW / 22 + 30 }; return; }
+    const m = 56, k = Math.min((CW - 2 * m) / Math.max(1, b[2] - b[0]), (CH - 2 * m) / Math.max(1, b[3] - b[1]), 160);
+    V = { k, x: CW / 2 - ((b[0] + b[2]) / 2) * k, y: CH / 2 - ((b[1] + b[3]) / 2) * k }; }
+  const runPt = r => { const l = P.lines[r.line], c = l.pos + (r.side * l.t) / 2, m = (P.lines[r.p].pos + P.lines[r.q].pos) / 2; return r.axis === 'x' ? [m, c] : [c, m]; };
+  function chip(s, x, y, rot, st, key) {
+    g.save(); g.translate(x, y); if (rot) g.rotate(-Math.PI / 2);
+    g.font = `${st === 'derived' ? 500 : 650} 13px system-ui,sans-serif`; const w = g.measureText(s).width + 12;
+    const bad = A.bad.has(key), f = focus === key;
+    if (st !== 'derived' || f) { g.fillStyle = f ? COL.ink : bad ? '#fde4e6' : st === 'missing' ? '#ffedd6' : '#fff'; g.strokeStyle = f ? COL.ink : bad ? COL.bad : st === 'missing' ? COL.warn : COL.go;
+      g.lineWidth = 1.4; g.beginPath(); g.roundRect(-w / 2, -10, w, 20, 5); g.fill(); g.stroke(); }
+    else { g.fillStyle = 'rgba(255,255,255,.85)'; g.fillRect(-w / 2, -8, w, 16); }
+    g.fillStyle = f ? '#fff' : bad ? COL.bad : st === 'missing' ? COL.warn : st === 'derived' ? COL.mute : COL.ink; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(s, 0, 0.5); g.restore();
+    hits.push({ t: 'run', key, x, y, w: Math.max(40, rot ? 20 : w), h: Math.max(36, rot ? w : 20) });
+  }
+  function draw() {
+    if (!P) return; hits = []; g.clearRect(0, 0, CW, CH);
+    g.lineWidth = 1; g.strokeStyle = '#e6ece8'; const st = V.k < 14 ? 5 : 1;
+    g.beginPath(); for (let x = Math.ceil(wx(0) / st) * st; sx(x) < CW; x += st) { g.moveTo(sx(x), 0); g.lineTo(sx(x), CH); } for (let y = Math.ceil(wy(0) / st) * st; sy(y) < CH; y += st) { g.moveTo(0, sy(y)); g.lineTo(CW, sy(y)); } g.stroke();
+    if (P.walls.length) {
+      g.fillStyle = COL.ink; g.beginPath(); C.solids(P).forEach(l => { l.forEach((p, i) => (i ? g.lineTo(sx(p[0]), sy(p[1])) : g.moveTo(sx(p[0]), sy(p[1])))); g.closePath(); }); g.fill('evenodd');
+      const names = C.opNames(P);
+      P.ops.forEach(o => {
+        const w = P.walls.find(e => e.id === o.wall), l = P.lines[w.line], [lo, hi] = C.opSpan(P, o), v = l.axis === 'x', h = l.t / 2, col = !o.ok ? COL.warn : o.kind === 'window' ? COL.win : COL.go;
+        g.strokeStyle = col; g.lineWidth = 2;
+        if (o.kind === 'door') { const G = C.doorGeom(P, o), q = (a, b) => [sx(G.h[0] + G.u[0] * a + G.n[0] * b), sy(G.h[1] + G.u[1] * a + G.n[1] * b)];
+          g.beginPath(); g.moveTo(...q(0, 0)); g.lineTo(...q(0, o.w)); for (let i = 1; i <= 16; i++) { const t = (i / 16) * Math.PI / 2; g.lineTo(...q(o.w * Math.sin(t), o.w * Math.cos(t))); } g.stroke(); }
+        else { g.fillStyle = '#fff'; const R = v ? [sx(l.pos - h), sy(lo), 2 * h * V.k, (hi - lo) * V.k] : [sx(lo), sy(l.pos - h), (hi - lo) * V.k, 2 * h * V.k];
+          g.setLineDash(o.kind === 'gap' ? [4, 4] : []); g.strokeRect(...R); g.setLineDash([]);
+          if (o.kind === 'window') { g.beginPath(); if (v) { g.moveTo(sx(l.pos), sy(lo)); g.lineTo(sx(l.pos), sy(hi)); } else { g.moveTo(sx(lo), sy(l.pos)); g.lineTo(sx(hi), sy(l.pos)); } g.stroke(); } }
+        const m = (lo + hi) / 2, X = sx(v ? l.pos : m), Y = sy(v ? m : l.pos);
+        g.font = '650 12px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText(names[o.id], X, Y); g.fillStyle = col; g.fillText(names[o.id], X, Y);
+        const len = Math.max(36, o.w * V.k); hits.push({ t: 'op', id: o.id, x: X, y: Y, w: v ? 36 : len, h: v ? len : 36 });
+      });
+      const lab = C.roomLabels(P, T);
+      T.rooms.forEach((r, i) => { const w = (r.bb[2] - r.bb[0]) * V.k, X = sx(r.cx), Y = sy(r.cy); if (w < 54) return; const l = lab[r.r] || {};
+        g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = l.name ? COL.ink : COL.mute; g.font = '650 14px system-ui,sans-serif'; g.fillText(l.name || 'Cômodo ' + (i + 1), X, Y - 8, w - 40);
+        const est = r.keys.some(k => A.state[k] === 'missing'); g.font = '13px system-ui,sans-serif'; g.fillStyle = COL.mute; g.fillText((est ? '± ' : '') + C.fmt(r.area) + ' m²', X, Y + 9, w - 40);
+        hits.push({ t: 'room', r, x: X, y: Y, w: 80, h: 40 }); });
+      T.runs.slice().sort((a, b) => (a.key === focus) - (b.key === focus)).forEach(r => {
+        const s = A.state[r.key], len = C.runLength(P, r), px = len * V.k; if (px < 44 && r.key !== focus) return; if (s === 'derived' && px < 60 && r.key !== focus) return;
+        const [x, y] = runPt(r), off = r.region === T.outer ? 24 : 15, m = A.byKey[r.key];
+        const X = sx(x) + (r.axis === 'y' ? r.side * off : 0), Y = sy(y) + (r.axis === 'x' ? r.side * off : 0);
+        if (r.key === focus) { const a = P.lines[r.p].pos - r.sp * P.lines[r.p].t / 2, b = P.lines[r.q].pos + r.sq * P.lines[r.q].t / 2; g.strokeStyle = '#e0701a'; g.lineWidth = 6; g.beginPath();
+          if (r.axis === 'x') { g.moveTo(sx(a), sy(y)); g.lineTo(sx(b), sy(y)); } else { g.moveTo(sx(x), sy(a)); g.lineTo(sx(x), sy(b)); } g.stroke(); }
+        chip(m ? C.fmt(m.val) + (m.mode === 'axis' ? ' eixo' : '') : (s === 'missing' ? '± ' : '= ') + C.fmt(len), X, Y, r.axis === 'y', s, r.key);
+      });
+    }
+    if (stroke) { g.strokeStyle = COL.go; g.lineWidth = 5; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); stroke.forEach((p, i) => (i ? g.lineTo(sx(p.x), sy(p.y)) : g.moveTo(sx(p.x), sy(p.y)))); g.stroke(); }
+    $('#hint').textContent = HINT();
+  }
+  const HINT = () => (!P.walls.length ? 'Risque o contorno da casa com o dedo, em traços retos.' : { draw: 'Risque as paredes. Dois dedos movem e ampliam.', pan: '', door: 'Toque na parede onde fica a porta.', window: 'Toque na parede onde fica a janela.', gap: 'Toque na parede onde fica o vão.', erase: 'Toque no trecho que quer apagar.' }[tool]);
+
+  function paintStatus() {
+    const s = $('#status'), n = A.missing.length, m = A.opsPending.length; let c = '', t, sub = '', b = '';
+    if (!P.walls.length) t = 'Croqui vazio';
+    else if (A.conflicts.length) { c = 'bad'; const k = A.conflicts[0]; t = `Não fecha: ${gap(k.gap)} de diferença`; sub = plural(A.conflicts.length, 'conferência para rever', 'conferências para rever'); b = 'Ver medidas'; }
+    else if (n + m) { c = 'warn'; t = n ? (n === 1 ? 'Falta 1 medida' : `Faltam ${n} medidas`) : plural(m, 'abertura sem posição', 'aberturas sem posição'); if (n && m) sub = plural(m, 'abertura sem posição', 'aberturas sem posição'); b = 'Medir próxima'; }
+    else if (A.loose) { c = 'warn'; t = 'Há paredes soltas'; sub = 'Ligue-as ao restante da planta com um risco.'; }
+    else { c = 'ok'; t = 'Medidas completas'; sub = A.maxGap > 0.0005 ? `Maior diferença entre medidas: ${gap(A.maxGap)}` : 'Meça mais um lado para conferir.'; }
+    s.className = 'status ' + c; s.innerHTML = `<button class="txt" id="sList">${t}${sub ? `<small>${sub}</small>` : ''}</button>${b ? `<button class="btn" id="sGo">${b}</button>` : ''}`;
+    $('#sList').onclick = listSheet; if (b) $('#sGo').onclick = () => (A.conflicts.length ? listSheet() : next());
+  }
+  const gap = v => { const c = Math.abs(v) * 100; return (c < 10 ? c.toFixed(1).replace('.', ',').replace(',0', '') : Math.round(c)) + ' cm'; };
+  function next() { walk = true; if (A.missing.length) return measureSheet(A.missing[0]); if (A.opsPending.length) return opSheet(A.opsPending[0].id); walk = false; closeSheet(); fit(); draw(); if (A.done) toast('Medidas completas. Meça mais um lado para conferir, ou exporte.'); }
+
+  function tools() { const D = [['draw', 'Riscar'], ['pan', 'Mover'], ['door', 'Porta'], ['window', 'Janela'], ['gap', 'Vão'], ['erase', 'Apagar']];
+    $('#tools').innerHTML = D.map(([k, n]) => `<button data-t="${k}" aria-pressed="${tool === k}">${I[k]}${n}</button>`).join('');
+    document.querySelectorAll('#tools button').forEach(b => (b.onclick = () => { tool = b.dataset.t; tools(); draw(); })); }
+
+  /* ---------- Toque ---------- */
+  const ptr = new Map(); let pinch = null, down = null;
+  const at = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const pinchState = () => { const [a, b] = [...ptr.values()]; return { d: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+  const zoom = (f, x, y) => { const k = Math.max(4, Math.min(400, V.k * f)); f = k / V.k; V = { k, x: x - (x - V.x) * f, y: y - (y - V.y) * f }; };
+  cv.addEventListener('pointerdown', e => { try { cv.setPointerCapture(e.pointerId); } catch (x) { /* sintético */ } const p = at(e); ptr.set(e.pointerId, p);
+    if (ptr.size === 2) { stroke = null; down = null; pinch = pinchState(); } else if (ptr.size === 1) { down = { p, moved: false, v: { ...V } }; if (tool === 'draw') stroke = [{ x: wx(p.x), y: wy(p.y) }]; } });
+  cv.addEventListener('pointermove', e => { if (!ptr.has(e.pointerId)) return; const p = at(e); ptr.set(e.pointerId, p);
+    if (pinch && ptr.size === 2) { const n = pinchState(); zoom(n.d / pinch.d, pinch.x, pinch.y); V.x += n.x - pinch.x; V.y += n.y - pinch.y; pinch = n; return draw(); }
+    if (!down) return; if (Math.hypot(p.x - down.p.x, p.y - down.p.y) > 9) down.moved = true;
+    if (stroke) stroke.push({ x: wx(p.x), y: wy(p.y) }); else if (down.moved) { V.x = down.v.x + p.x - down.p.x; V.y = down.v.y + p.y - down.p.y; } draw(); });
+  const up = e => { if (!ptr.delete(e.pointerId)) return; if (ptr.size < 2) pinch = null; const d = down, s = stroke; down = null; stroke = null;
+    if (!d || e.type === 'pointercancel') return draw(); if (!d.moved) tap(d.p); else if (s) finish(s); draw(); };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  cv.addEventListener('wheel', e => { e.preventDefault(); const p = at(e); zoom(Math.exp(-e.deltaY / 500), p.x, p.y); draw(); }, { passive: false });
+  function finish(s) { const r = C.addStroke(P, s, Math.max(0.12, Math.min(0.7, 20 / V.k))); if (r.ok) { const f = !P.walls.length; commit(r.P); if (f) { fit(); draw(); } } else if (r.msg) toast(r.msg); }
+  function wallNear(p) { let best = null; for (const w of P.walls) { const l = P.lines[w.line], v = l.axis === 'x', x = wx(p.x), y = wy(p.y), c = v ? y : x, d = Math.abs((v ? x : y) - l.pos);
+    const a = P.lines[w.a].pos, b = P.lines[w.b].pos; if (c < a - 0.1 || c > b + 0.1) continue; if (d < Math.max(l.t / 2, 18 / V.k) && (!best || d < best.d)) best = { w, d, c, side: (v ? x : y) >= l.pos ? 1 : -1 }; } return best; }
+  function tap(p) {
+    const f = t => hits.slice().reverse().find(h => h.t === t && Math.abs(p.x - h.x) <= h.w / 2 && Math.abs(p.y - h.y) <= h.h / 2), wn = wallNear(p); walk = false;
+    if (['door', 'window', 'gap'].includes(tool)) { const o = f('op'); if (o) return opSheet(o.id); if (!wn) return; const r = C.addOpening(P, wn.w.id, tool, wn.c, wn.side); if (!r.ok) return toast(r.msg); commit(r.P); return opSheet(r.id, true); }
+    if (tool === 'erase') { const o = f('op'); if (o) { const N = C.clone(P); N.ops = N.ops.filter(q => q.id !== o.id); return commit(N); } if (wn) { commit(C.eraseSegment(P, wn.w.id, wn.c)); toast('Trecho apagado. Use desfazer se foi engano.'); } return; }
+    const o = f('op'); if (o) return opSheet(o.id); const u = f('run'); if (u) return measureSheet(T.runs.find(r => r.key === u.key));
+    if (wn) return wallSheet(wn); const m = f('room'); if (m) return roomSheet(m.r); const R = T.regionAt(wx(p.x), wy(p.y)), rm = T.rooms.find(r => r.r === R); if (rm) roomSheet(rm);
+  }
+
+  /* ---------- Painéis ---------- */
+  function sheet(title, body, clear) { const s = $('#sheet'); s.innerHTML = `<div class="hd"><h2>${title}</h2><button class="ib" id="shX" aria-label="Fechar">${I.x}</button></div>${body}`; s.setAttribute('aria-label', title.replace(/<[^>]+>/g, '')); s.hidden = false; s.scrollTop = 0; $('#scrim').hidden = false; $('#scrim').className = clear ? 'clear' : ''; $('#shX').onclick = closeSheet; onKey = null; return s; }
+  let onKey = null;
+  function closeSheet() { $('#sheet').hidden = true; $('#scrim').hidden = true; onKey = null; focus = null; if (P) draw(); }
+  $('#scrim').onclick = closeSheet;
+  addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet').hidden) return closeSheet(); if (onKey && !e.ctrlKey) onKey(e); });
+  function reveal(x, y) { const free = innerHeight - $('#sheet').offsetHeight - $('#stage').getBoundingClientRect().top; V.x += CW / 2 - sx(x); V.y += Math.max(50, free / 2) - sy(y); draw(); }
+  function runName(r) { const L = C.roomLabels(P, T), i = T.rooms.findIndex(e => e.r === r.region), rm = i < 0 ? 'Lado de fora' : (L[r.region] && L[r.region].name) || 'Cômodo ' + (i + 1);
+    return [rm, r.axis === 'x' ? (r.side > 0 ? 'parede de cima' : 'parede de baixo') : r.side > 0 ? 'parede da esquerda' : 'parede da direita']; }
+
+  function measureSheet(r) {
+    const cur = A.byKey[r.key]; let v = '', mode = cur ? cur.mode : 'face', err = ''; focus = r.key;
+    const [rm, wl] = runName(r);
+    const s = sheet(`${esc(rm)}, ${wl}`, `<div class="disp" id="mD"><span id="mV"></span><span class="r" id="mR"></span></div><p class="emsg" id="mE" hidden></p>
+      <div class="seg" role="group" aria-label="Como foi medido"><button data-m="face">De face a face</button><button data-m="axis">De eixo a eixo</button></div>
+      <div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9, ',', 0, 'del'].map(k => `<button data-k="${k}"${k === 'del' ? ' aria-label="Apagar dígito"' : ''}>${k === 'del' ? I.del : k}</button>`).join('')}</div>
+      <div class="row">${cur ? '<button class="btn del" id="mX">Remover</button>' : '<button class="btn sec" id="mS">Pular</button>'}<button class="btn" id="mOk">${walk ? 'Salvar e próxima' : 'Salvar'}</button></div>`, true);
+    const show = () => { $('#mV').textContent = v || (cur ? C.fmt(cur.val) : '0,00'); $('#mV').style.color = v ? '' : '#9aa8a2'; const n = C.parseMeters(v);
+      $('#mR').textContent = v ? (n > 0 ? '= ' + C.fmt(n, 3).replace(/0$/, '') + ' m' : '') : cur ? 'medida atual' : 'croqui: ' + C.fmt(C.runLength(P, r, mode)) + ' m';
+      $('#mD').classList.toggle('err', !!err); $('#mE').hidden = !err; $('#mE').textContent = err; s.querySelectorAll('[data-m]').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === mode)); };
+    const press = k => { err = ''; if (k === 'del') v = v.slice(0, -1); else if (k === ',') { if (!v.includes(',')) v = (v || '0') + ','; } else if (v.length < 6) v += k; show(); };
+    const save = () => { const n = v ? C.parseMeters(v) : cur ? cur.val : NaN; if (!(n > 0)) { err = 'Digite a medida da trena.'; return show(); }
+      const had = A.conflicts.length, q = C.setMeasure(P, r, n, mode); if (!q.ok) { err = q.msg; return show(); }
+      const first = !P.meas.length; commit(q.P); if (first) fit();
+      if (A.conflicts.length > had) { closeSheet(); return listSheet(); } if (walk) next(); else closeSheet(); };
+    s.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => press(b.dataset.k))); s.querySelectorAll('[data-m]').forEach(b => (b.onclick = () => { mode = b.dataset.m; err = ''; show(); }));
+    $('#mOk').onclick = save; if (cur) $('#mX').onclick = () => { commit(C.removeMeasure(P, r.key)); closeSheet(); };
+    else $('#mS').onclick = () => { const i = A.missing.findIndex(e => e.key === r.key), nx = A.missing[i + 1]; if (walk && i >= 0 && nx) measureSheet(nx); else closeSheet(); };
+    onKey = e => { if (/^\d$/.test(e.key)) press(e.key); else if (e.key === ',' || e.key === '.') press(','); else if (e.key === 'Backspace') press('del'); else if (e.key === 'Enter') { e.preventDefault(); save(); } };
+    show(); reveal(...runPt(r));
+  }
+
+  const num = (id, label, v, d) => `<label class="f">${label}<input id="${id}" inputmode="decimal" autocomplete="off" value="${v === '' ? '' : C.fmt(v, d)}"></label>`;
+  const KN = { door: 'Porta', window: 'Janela', gap: 'Vão' };
+  function opSheet(id, fresh) {
+    const o0 = P.ops.find(o => o.id === id); if (!o0) return; let o = C.clone(o0), refs = C.opRefs(P, o), i = refs[0].ref === o.ref ? 0 : 1;
+    const w = P.walls.find(e => e.id === o.wall), v = P.lines[w.line].axis === 'x', L = v ? ['Canto de cima', 'Canto de baixo'] : ['Canto esquerdo', 'Canto direito'];
+    const s = sheet(`${KN[o.kind]} ${C.opNames(P)[id]}`, `<div class="g3">${num('oW', 'Largura (m)', o.w)}${num('oH', 'Altura (m)', o.h)}${o.kind === 'window' ? num('oS', 'Peitoril (m)', o.sill) : ''}</div>
+      <p class="f">Distância medida a partir do</p><div class="seg" role="group"><button data-r="0">${L[0]}</button><button data-r="1">${L[1]}</button></div>
+      ${num('oD', 'Do canto até a abertura (m)', refs[i].d)}${o.ok ? '' : '<p class="sub">Posição estimada pelo toque. Confira com a trena e salve.</p>'}
+      ${o.kind === 'door' ? '<div class="seg"><button id="oHg">Trocar dobradiça</button><button id="oSd">Trocar lado que abre</button></div>' : ''}
+      <p class="emsg" id="oE" hidden></p><div class="row"><button class="btn del" id="oX">Apagar</button><button class="btn" id="oOk">Salvar</button></div>`, true);
+    const seg = () => s.querySelectorAll('[data-r]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.r === i)); seg();
+    s.querySelectorAll('[data-r]').forEach(b => (b.onclick = () => { if (+b.dataset.r === i) return; i = +b.dataset.r; $('#oD').value = C.fmt(refs[i].d); seg(); }));
+    const flip = f => { const N = C.clone(P); f(N.ops.find(q => q.id === id)); commit(N); };
+    if (o.kind === 'door') { $('#oHg').onclick = () => flip(q => (q.hinge = q.hinge ? 0 : 1)); $('#oSd').onclick = () => flip(q => (q.side = -q.side)); }
+    $('#oX').onclick = () => { const N = C.clone(P); N.ops = N.ops.filter(q => q.id !== id); commit(N); closeSheet(); };
+    $('#oOk').onclick = () => { const N = C.clone(P), q = N.ops.find(e => e.id === id), rd = k => C.parseMeters($(k).value), fail = m => { $('#oE').hidden = false; $('#oE').textContent = m; };
+      q.w = rd('#oW'); q.h = rd('#oH'); q.sill = o.kind === 'window' ? rd('#oS') : 0; q.d = rd('#oD'); q.ref = refs[i].ref; q.dir = refs[i].dir;
+      if (!(q.w > 0) || !(q.h > 0) || !(q.sill >= 0) || !(q.d >= 0)) return fail('Preencha todas as medidas com números.');
+      if (!C.opFits(N, q)) return fail('Com essas medidas a abertura não cabe no trecho ou encosta em outra.'); q.ok = true; commit(N); if (walk) next(); else closeSheet(); };
+    const [lo, hi] = C.opSpan(P, o), m = (lo + hi) / 2, c = P.lines[w.line].pos; reveal(v ? c : m, v ? m : c);
+  }
+  function wallSheet(h) { const l = P.lines[h.w.line]; const s = sheet('Parede', `<p class="sub">A espessura vale para toda a parede alinhada.</p><div class="seg">${[0.1, 0.12, 0.15, 0.2, 0.25].map(t => `<button data-e="${t}" aria-pressed="${Math.abs(t - l.t) < 1e-6}">${Math.round(t * 100)} cm</button>`).join('')}</div>${num('wT', 'Outra espessura (m)', l.t, 3)}<p class="emsg" id="wE" hidden></p><div class="row"><button class="btn del" id="wX">Apagar trecho</button><button class="btn" id="wOk">Salvar</button></div>`);
+    s.querySelectorAll('[data-e]').forEach(b => (b.onclick = () => { $('#wT').value = C.fmt(+b.dataset.e, 3); s.querySelectorAll('[data-e]').forEach(q => q.setAttribute('aria-pressed', q === b)); }));
+    $('#wX').onclick = () => { commit(C.eraseSegment(P, h.w.id, h.c)); closeSheet(); };
+    $('#wOk').onclick = () => { const t = C.parseMeters($('#wT').value), r = t > 0.02 && t <= 1.5 ? C.setThickness(P, h.w.line, t) : { msg: 'Use uma espessura entre 0,03 e 1,50 m.' }; if (!r.ok) { $('#wE').hidden = false; $('#wE').textContent = r.msg; return; } commit(r.P); closeSheet(); }; }
+  function roomSheet(r) { const l = C.roomLabels(P, T)[r.r] || {}; const s = sheet('Cômodo', `<label class="f">Nome<input id="rN" maxlength="30" value="${esc(l.name || '')}"></label><div class="seg">${['Sala', 'Cozinha', 'Quarto', 'Suíte', 'Banheiro', 'Lavanderia', 'Circulação', 'Varanda', 'Garagem'].map(n => `<button>${n}</button>`).join('')}</div>${num('rC', 'Pé-direito (m)', l.ceil || P.ceil)}<p class="emsg" id="rE" hidden></p><div class="row"><button class="btn" id="rOk">Salvar</button></div>`);
+    s.querySelectorAll('.seg button').forEach(b => (b.onclick = () => ($('#rN').value = b.textContent)));
+    $('#rOk').onclick = () => { const c = C.parseMeters($('#rC').value); if (!(c > 0)) { $('#rE').hidden = false; $('#rE').textContent = 'Digite o pé-direito em metros.'; return; } commit(C.setLabel(P, r, { name: $('#rN').value.trim(), ceil: c })); closeSheet(); }; }
+
+  function listSheet() {
+    if (!P.walls.length) return; const li = (r, x) => { const [a, b] = runName(r); return `<li><button data-k="${esc(r.key)}">${esc(a)}, ${b}<small>${x}</small></button></li>`; };
+    const rk = {}; T.runs.forEach(r => (rk[r.key] = r)); const row = m => (rk[m.key] ? li(rk[m.key], C.fmt(m.val) + ' m' + (m.mode === 'axis' ? ', no eixo' : '')) : `<li><button data-d="${esc(m.key)}">Medida de antes da mudança no desenho<small>${C.fmt(m.val)} m. Toque para remover.</small></button></li>`);
+    let h = A.conflicts.map(c => `<div class="note bad"><b>Diferença de ${gap(c.gap)}</b><br>Estas medidas deveriam fechar entre si. Meça de novo a mais suspeita.</div><ul class="list">${[c.m, ...c.path].map(row).join('')}</ul>`).join('');
+    if (A.missing.length) h += `<p class="sub">Para fechar a planta, faltam:</p><ul class="list">${A.missing.map(r => li(r, 'croqui: ' + C.fmt(C.runLength(P, r)) + ' m')).join('')}</ul>`;
+    if (A.opsPending.length) { const n = C.opNames(P); h += `<p class="sub">Aberturas com posição estimada:</p><ul class="list">${A.opsPending.map(o => `<li><button data-o="${o.id}">${KN[o.kind]} ${n[o.id]}</button></li>`).join('')}</ul>`; }
+    if (!A.conflicts.length && P.meas.length) h += `<p class="sub">Medidas feitas:</p><ul class="list">${P.meas.map(row).join('')}</ul>`;
+    const s = sheet('Conferência', h || '<p class="sub">Nada pendente.</p>');
+    s.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => { walk = false; measureSheet(rk[b.dataset.k]); })); s.querySelectorAll('[data-o]').forEach(b => (b.onclick = () => { walk = false; opSheet(b.dataset.o); }));
+    s.querySelectorAll('[data-d]').forEach(b => (b.onclick = () => { commit(C.removeMeasure(P, b.dataset.d)); listSheet(); }));
+  }
+  function projectSheet() {
+    sheet('Dados do levantamento', `<label class="f">Nome<input id="pN" maxlength="60" value="${esc(P.name)}"></label><label class="f">Endereço<input id="pA" maxlength="120" value="${esc(P.addr)}"></label><label class="f">Anotações<textarea id="pO" rows="3">${esc(P.notes)}</textarea></label>
+      <div class="g2">${num('pT', 'Espessura padrão (m)', P.tDef)}${num('pC', 'Pé-direito padrão (m)', P.ceil)}</div>${num('pG', 'Diferença aceita ao conferir (m)', P.tol, 3)}<p class="emsg" id="pE" hidden></p>
+      <div class="row"><button class="btn del" id="pX">Excluir</button><button class="btn" id="pOk">Salvar</button></div>`);
+    $('#pX').onclick = () => { sheet('Excluir levantamento?', `<p>“${esc(P.name)}” será apagado deste aparelho. Não dá para desfazer.</p><div class="row"><button class="btn sec" id="dN">Cancelar</button><button class="btn del" id="dY">Excluir</button></div>`); $('#dN').onclick = projectSheet; $('#dY').onclick = () => { db.del(P.id); home(); }; };
+    $('#pOk').onclick = () => { const N = C.clone(P), t = C.parseMeters($('#pT').value), c = C.parseMeters($('#pC').value), q = C.parseMeters($('#pG').value); if (!(t > 0.02 && t <= 1.5) || !(c > 0) || !(q >= 0 && q < 0.5)) { $('#pE').hidden = false; $('#pE').textContent = 'Confira os números: espessura, pé-direito e diferença aceita.'; return; }
+      Object.assign(N, { name: $('#pN').value.trim() || 'Sem nome', addr: $('#pA').value.trim(), notes: $('#pO').value, tDef: t, ceil: c, tol: q }); commit(N); closeSheet(); };
+  }
+  /* ---------- Publicado no Claude: lá o navegador bloqueia downloads comuns e a extensão .dxf ---------- */
+  const inClaude = !!(window.claude && typeof window.claude.use === 'function');
+  let dl; const dlReady = inClaude ? window.claude.use('downloads').then(d => (dl = d || null), () => (dl = null)) : null;
+  async function sendClaude(name, data) {
+    if (dl === undefined) await Promise.race([dlReady, new Promise(r => setTimeout(r, 6000))]);
+    if (!dl) return copySheet();
+    const dxf = /\.dxf$/.test(name), filename = dxf ? name.replace(/dxf$/, 'zip') : name;
+    try { await dl.save({ filename, data: dxf ? C.zipOne(name, data) : data }); toast(dxf ? 'Arquivo zip gerado. O DXF está dentro dele.' : 'Backup gerado.'); }
+    catch (e) { if (e.code === 'declined') return; if (e.code === 'rate_limited') return toast('Aguarde um instante e tente de novo.'); copySheet(); }
+  }
+  function copySheet() {
+    sheet('Baixar não está disponível aqui', '<p class="sub">Para baixar o DXF, abra este link no navegador com sua conta do Claude. Para não perder o trabalho, copie o backup, cole em uma mensagem para você e, no computador, salve o texto como arquivo .json.</p><label class="f">Backup<textarea id="cT" rows="5" readonly></textarea></label><div class="row"><button class="btn" id="cC">Copiar backup</button></div>');
+    $('#cT').value = JSON.stringify(P);
+    $('#cC').onclick = () => navigator.clipboard.writeText($('#cT').value).then(() => toast('Backup copiado.'), () => { $('#cT').select(); toast('Selecione o texto e copie.'); });
+  }
+  async function send(name, data, type) { if (inClaude) return sendClaude(name, data); const f = new File([data], name, { type });
+    if (/Mobi|Android|iPhone|iPad/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); toast(`${name} salvo nos downloads.`); }
+  const slug = () => P.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'levantamento';
+  function exportSheet() {
+    const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas');
+    const s = sheet('Exportar', e ? '<p class="sub">Desenhe pelo menos uma parede para exportar.</p>' : `${w.length ? `<div class="note"><b>O levantamento tem pendências:</b> ${w.join('; ')}. O aviso também vai no desenho.</div>` : ''}
+      <p class="f">Unidade do desenho</p><div class="seg" id="xU">${['m', 'cm', 'mm'].map(u => `<button data-u="${u}">${u}</button>`).join('')}</div><p class="f">Escala dos textos e cotas</p><div class="seg" id="xS">${[50, 75, 100].map(u => `<button data-s="${u}">1/${u}</button>`).join('')}</div>
+      <div class="row"><button class="btn" id="xD">Planta em DXF (AutoCAD)</button></div><div class="row"><button class="btn sec" id="xJ">Backup do levantamento</button></div>`); if (e) return;
+    const m = () => { s.querySelectorAll('[data-u]').forEach(b => b.setAttribute('aria-pressed', b.dataset.u === P.unit)); s.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.s === P.scale)); }; m();
+    s.querySelectorAll('[data-u]').forEach(b => (b.onclick = () => { P.unit = b.dataset.u; db.put(P); m(); })); s.querySelectorAll('[data-s]').forEach(b => (b.onclick = () => { P.scale = +b.dataset.s; db.put(P); m(); }));
+    $('#xD').onclick = () => send(slug() + '.dxf', C.dxfBytes(P), 'application/dxf'); $('#xJ').onclick = () => send(slug() + '.json', JSON.stringify(P), 'application/json');
+  }
+
+  for (const [b, i, f] of [['#bBack', I.back, home], ['#bUndo', I.undo, () => step(undo, redo)], ['#bRedo', I.redo, () => step(redo, undo)], ['#bFit', I.fit, () => { fit(); draw(); }]]) { $(b).innerHTML = i; $(b).onclick = f; }
+  $('#bTitle').onclick = projectSheet; $('#bExport').onclick = exportSheet;
+  addEventListener('resize', () => { if (P) { size(); draw(); } });
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  if (!inClaude && 'serviceWorker' in navigator && /^https?:/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+  home();
+})();

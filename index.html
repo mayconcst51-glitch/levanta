@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Levanta: croqui de campo</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0d3b34">
+<meta name="description" content="Levantamento cadastral no celular, com conferência de medidas e exportação em DXF.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Levanta">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="home" class="home"></main>
+<div id="editor" class="editor" hidden>
+  <header class="bar">
+    <button class="ib" id="bBack" aria-label="Voltar aos levantamentos"></button>
+    <button class="title" id="bTitle"></button>
+    <button class="ib" id="bUndo" aria-label="Desfazer"></button>
+    <button class="ib" id="bRedo" aria-label="Refazer"></button>
+    <button class="ex" id="bExport">Exportar</button>
+  </header>
+  <div class="stage" id="stage">
+    <canvas id="cv" aria-label="Croqui da planta"></canvas>
+    <p class="hint" id="hint"></p>
+    <button class="ib fit" id="bFit" aria-label="Enquadrar a planta"></button>
+  </div>
+  <div class="status" id="status" role="status"></div>
+  <nav class="tools" id="tools" aria-label="Ferramentas"></nav>
+</div>
+<div id="scrim" hidden></div>
+<section id="sheet" class="sheet" role="dialog" hidden></section>
+<div id="toast" class="toast" role="alert" hidden></div>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
