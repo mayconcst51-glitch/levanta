@@ -454,10 +454,26 @@
     const e = !P.walls.length, w = []; if (A.conflicts.length) w.push(plural(A.conflicts.length, 'conferência não fecha', 'conferências não fecham')); if (A.missing.length) w.push(plural(A.missing.length, 'medida é só estimativa do croqui', 'medidas são só estimativa do croqui')); if (A.opsPending.length) w.push(plural(A.opsPending.length, 'abertura sem posição confirmada', 'aberturas sem posição confirmada')); if (A.loose) w.push('há paredes soltas'); if (A.stairBad.length) w.push('escada em cima de parede'); if (A.tiltOff.length) w.push(plural(A.tiltOff.length, 'parede inclinada desenhada a 90°', 'paredes inclinadas desenhadas a 90°')); if (A.skew.length) w.push(plural(A.skew.length, 'cômodo com esquadro a conferir', 'cômodos com esquadro a conferir'));
     const s = sheet('Exportar', e ? '<p class="sub">Desenhe pelo menos uma parede para exportar.</p>' : `${updCard()}${w.length ? `<div class="note"><b>O levantamento tem pendências:</b> ${w.join('; ')}. O aviso também vai no desenho.</div>` : ''}
       <p class="f">Unidade do desenho</p><div class="seg" id="xU">${['m', 'cm', 'mm'].map(u => `<button data-u="${u}">${u}</button>`).join('')}</div><p class="f">Escala dos textos e cotas</p><div class="seg" id="xS">${[50, 75, 100].map(u => `<button data-s="${u}">1/${u}</button>`).join('')}</div>
-      <div class="row"><button class="btn" id="xD">Planta em DXF (AutoCAD)</button></div><div class="row"><button class="btn sec" id="xJ">Backup do levantamento</button></div>`); if (e) return;
+      <div class="row"><button class="btn" id="xD">Planta em DXF (AutoCAD)</button></div><div class="row"><button class="btn sec" id="xV">Calcular valores</button></div><div class="row"><button class="btn sec" id="xJ">Backup do levantamento</button></div>`); if (e) return;
     const m = () => { s.querySelectorAll('[data-u]').forEach(b => b.setAttribute('aria-pressed', b.dataset.u === P.unit)); s.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.s === P.scale)); }; m();
     s.querySelectorAll('[data-u]').forEach(b => (b.onclick = () => { P.unit = b.dataset.u; db.put(P); m(); })); s.querySelectorAll('[data-s]').forEach(b => (b.onclick = () => { P.scale = +b.dataset.s; db.put(P); m(); }));
-    bindUpd(s); $('#xD').onclick = () => send(slug() + '.dxf', C.dxfBytes(P), 'application/dxf'); $('#xJ').onclick = () => send(slug() + '.json', JSON.stringify(P), 'application/json');
+    $('#xV').onclick = () => costSheet(w); bindUpd(s); $('#xD').onclick = () => send(slug() + '.dxf', C.dxfBytes(P), 'application/dxf'); $('#xJ').onclick = () => send(slug() + '.json', JSON.stringify(P), 'application/json');
+  }
+
+  /* Publicados lado a lado, os dois apps se acham pelo endereço; fora disso, usa o endereço fixo. */
+  const CALC = /\/levanta\//.test(location.pathname) ? new URL('../calculadora-alvenaria/', location.href.split('#')[0]).href : 'https://mayconcst51-glitch.github.io/calculadora-alvenaria/';
+  function costSheet(w) {
+    const op = { ...Obra.sugerir(P) }, L = Obra.total(P), n = k => P.ops.filter(o => (o.kind === 'window') === k).length, m = v => C.fmt(v) + ' m';
+    const pick = (k, t, v) => v ? `<label class="f">${t} (${m(v)})<select data-b="${k}">${Object.entries(Obra.BLOCOS).map(([i, s]) => `<option value="${i}"${i === op[k] ? ' selected' : ''}>${s} cm</option>`).join('')}</select></label>` : '';
+    const s = sheet('Calcular valores', `<p class="sub">Leva as paredes, ${plural(n(false), 'porta', 'portas')} e ${plural(n(true), 'janela', 'janelas')} para a Calculadora de alvenaria.</p>${w.length ? `<div class="note"><b>O valor será uma estimativa:</b> ${w.join('; ')}.</div>` : ''}
+      ${pick('ext', 'Bloco das paredes externas', L.ext)}${pick('int', 'Bloco das paredes internas', L.int)}
+      <p class="sub" style="margin-top:10px">É o custo de construir essas paredes do zero: blocos, argamassa, reboco e mão de obra. A pintura você escolhe na calculadora. Não inclui fundação, laje, piso, telhado nem instalações.</p>
+      <div class="row"><a class="btn" id="vGo" target="_blank" rel="noopener">Abrir na calculadora</a></div><div class="row"><button class="btn sec" id="vF">Salvar arquivo da obra</button></div>
+      <p class="sub" style="margin-top:10px">Usa a calculadora pelo ícone do celular? Salve o arquivo e, nela, toque em Abrir cópia.</p>`);
+    const up = () => { $('#vGo').href = Obra.link(P, op, CALC, w.length); }; up();
+    s.querySelectorAll('[data-b]').forEach(e => (e.onchange = () => { op[e.dataset.b] = e.value; up(); }));
+    /* .txt porque os celulares não deixam compartilhar .json; a calculadora aceita os dois. */
+    $('#vF').onclick = () => send('obra-' + slug() + '.txt', JSON.stringify(Obra.arquivo(P, op)), 'text/plain');
   }
 
   for (const [b, i, f] of [['#bBack', I.back, home], ['#bUndo', I.undo, () => step(undo, redo)], ['#bRedo', I.redo, () => step(redo, undo)], ['#bFit', I.fit, () => { fit(); draw(); }]]) { $(b).innerHTML = i; $(b).onclick = f; }
