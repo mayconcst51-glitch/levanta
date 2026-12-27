@@ -1,4 +1,4 @@
-/* Aba Teste: monta cômodos retangulares pela ordem das medidas, com ou sem o sensor de giro.
+/* Aba Croqui In Loco (antes "Teste"): monta cômodos retangulares pela ordem das medidas, com ou sem o sensor de giro.
    Desenho e armazenamento próprios: não lê nem grava os levantamentos. */
 (function (root, f) { if (typeof module === 'object' && module.exports) module.exports = f(); else root.Teste = f(); })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
@@ -90,7 +90,7 @@
   const blank = () => ({ v: 1, n: 1, t: 0.15, rooms: [], doors: [], last: null, cur: null, hit: 0, total: 0 });
   const fresh = at => ({ m: [null, null, null, null], side: 0, at });
   function load() { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v === 1 && Array.isArray(s.rooms)) return { ...s, doors: s.doors || [] }; } catch (e) { /* começa vazio */ } return blank(); }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { H.toast('Não foi possível salvar o teste neste aparelho.'); } }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { H.toast('Não foi possível salvar o croqui neste aparelho.'); } }
   function act(f) { undo.push(JSON.stringify(S)); if (undo.length > 60) undo.shift(); f(); err = ''; save(); draw(); }
   const newRef = () => { ref = null; mark = null; lost = false; };
   const here = () => S.rooms.find(r => r.id === S.last) || S.rooms[S.rooms.length - 1];
@@ -141,15 +141,15 @@
         <div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9, ',', 0, '⌫'].map(k => `<button data-k="${k}"${k === '⌫' ? ' aria-label="Apagar dígito"' : ''}>${k}</button>`).join('')}</div>
         <div class="row">${d.w != null && d.h != null ? btn('tBackSum', 'Voltar') : S.rooms.length ? btn('tCancel', 'Cancelar') : undo.length ? btn('tUndo', 'Desfazer') : ''}${btn('tSave', 'Salvar medida', '')}</div>`; }
     if (c) { const q = curRoom(), g = Math.max(q.gw, q.gh), v = c.at && c.at.side % 2, both = c.m.every(x => x != null);
-      return `<h2>${fmt(q.w)} × ${fmt(q.h)} m, ${fmt(q.w * q.h)} m²</h2>${g > TOL ? `<p class="note bad">Lados opostos com ${Math.round(g * 100)} cm de diferença. Meça de novo tocando no lado. Se estiver certo, o cômodo não é retangular e este teste não serve para ele.</p>` : both ? '<p class="note ok">Os quatro lados conferem.</p>' : ''}
+      return `<h2>${fmt(q.w)} × ${fmt(q.h)} m, ${fmt(q.w * q.h)} m²</h2>${g > TOL ? `<p class="note bad">Lados opostos com ${Math.round(g * 100)} cm de diferença. Meça de novo tocando no lado. Se estiver certo, o cômodo não é retangular e esta aba não serve para ele.</p>` : both ? '<p class="note ok">Os quatro lados conferem.</p>' : ''}
         ${c.at ? fitBox(false) : ''}
         ${err ? `<p class="emsg" role="alert">${esc(err)}</p>` : ''}<div class="row">${both ? '' : btn('tChk', 'Conferir lados')}${btn('tDone', 'Concluir cômodo', '')}</div><div class="row">${btn('tUndo', 'Desfazer')}${S.rooms.length ? btn('tCancel', 'Cancelar') : ''}</div>`; }
     const r = S.rooms.find(e => e.id === sel);
     if (r) return `<h2>${esc(r.name)}: ${fmt(r.w * r.h)} m²</h2><div class="seg">${NAMES.map(n => `<button data-n="${n}" aria-pressed="${r.name === n}">${n}</button>`).join('')}</div><div class="row">${btn('tDel', 'Apagar cômodo', 'del')}${btn('tClose', 'Pronto', '')}</div>`;
-    if (adj) return `<h2>Apagar todo o desenho de teste?</h2><p class="sub">Seus levantamentos não são afetados.</p><div class="row">${btn('tNo', 'Cancelar')}${btn('tYes', 'Apagar teste', 'del')}</div>`;
+    if (adj) return `<h2>Apagar todo este croqui?</h2><p class="sub">Seus levantamentos não são afetados.</p><div class="row">${btn('tNo', 'Cancelar')}${btn('tYes', 'Apagar croqui', 'del')}</div>`;
     if (sending) { const n = sending, more = [n.noDoor ? (n.noDoor === 1 ? '1 porta não pôde ser levada. Coloque-a lá.' : `${n.noDoor} portas não puderam ser levadas. Coloque-as lá.`) : '',n.missing ? (n.missing === 1 ? 'Falta 1 medida, que vai aparecer com ±.' : `Faltam ${n.missing} medidas, que vão aparecer com ±.`) : '', n.conflicts || n.lost ? 'Há medidas que não fecham entre si. O levantamento vai mostrar quais rever.' : ''].filter(Boolean).join(' ');
-      return `<h2>Criar um levantamento com este desenho?</h2><p class="sub">Ele entra como levantamento novo, com as medidas que você digitou. Os que já existem não mudam, e o desenho continua aqui no Teste.</p>${more ? `<p class="note">${more}</p>` : ''}<div class="row">${btn('tNo', 'Cancelar')}${btn('tGo', 'Criar', '')}</div>`; }
-    return `<h2>Toque na parede onde encosta o próximo cômodo</h2><p class="sub">${S.rooms.length} ${S.rooms.length === 1 ? 'cômodo' : 'cômodos'}, ${fmt(S.rooms.reduce((a, e) => a + e.w * e.h, 0))} m². Toque dentro de um cômodo para dar nome, apagar ou dizer que você está nele.${S.total ? ` O sensor acertou ${S.hit} de ${S.total}.` : ''}</p>${sensor ? sensorBox() : ''}<div class="row">${btn('tSend', 'Enviar para Levantamentos', '')}</div><div class="row">${undo.length ? btn('tUndo', 'Desfazer') : ''}${btn('tClear', 'Limpar teste')}</div>`;
+      return `<h2>Criar um levantamento com este desenho?</h2><p class="sub">Ele entra como levantamento novo, com as medidas que você digitou. Os que já existem não mudam, e o desenho continua aqui no Croqui In Loco.</p>${more ? `<p class="note">${more}</p>` : ''}<div class="row">${btn('tNo', 'Cancelar')}${btn('tGo', 'Criar', '')}</div>`; }
+    return `<h2>Toque na parede onde encosta o próximo cômodo</h2><p class="sub">${S.rooms.length} ${S.rooms.length === 1 ? 'cômodo' : 'cômodos'}, ${fmt(S.rooms.reduce((a, e) => a + e.w * e.h, 0))} m². Toque dentro de um cômodo para dar nome, apagar ou dizer que você está nele.${S.total ? ` O sensor acertou ${S.hit} de ${S.total}.` : ''}</p>${sensor ? sensorBox() : ''}<div class="row">${btn('tSend', 'Enviar para Levantamentos', '')}</div><div class="row">${undo.length ? btn('tUndo', 'Desfazer') : ''}${btn('tClear', 'Limpar croqui')}</div>`;
   }
 
   /* Só o desenho: refazer o painel durante a digitação fecharia o teclado e perderia o toque no botão. */
@@ -162,7 +162,7 @@
   function enter(r, side, al) { act(() => { sel = null; S.cur = { ...fresh({ r, side, al, d: 0, t: S.t, ca: 'l', cb: 'l', a: null, b: null, w: null }), ph: 1 }; val = ''; mark = null; }); }
   function draw() {
     if (!open) return; const l = $('#lab'), old = l.querySelector('.lpanel'), was = old && [old.querySelector('h2').textContent, old.scrollTop];
-    l.innerHTML = `<div class="ltop"><div class="tabs" role="tablist"><button role="tab" aria-selected="false" id="tHome">Levantamentos</button><button role="tab" aria-selected="true">Teste</button></div></div><div class="stage" id="tStage"></div><div class="lpanel">${panel()}</div>`;
+    l.innerHTML = `<div class="ltop"><div class="tabs" role="tablist"><button role="tab" aria-selected="false" id="tHome">Levantamentos</button><button role="tab" aria-selected="true">Croqui In Loco</button></div></div><div class="stage" id="tStage"></div><div class="lpanel">${panel()}</div>`;
     const pn = l.querySelector('.lpanel'); if (was && was[0] === pn.querySelector('h2').textContent && !err) pn.scrollTop = was[1];
     const em = pn.querySelector('.emsg'); if (em) em.scrollIntoView({ block: 'nearest' });
     stage();
@@ -177,7 +177,7 @@
     on('#tCancel', () => act(() => { S.cur = null; val = ''; mark = null; })); on('#tDone', done);
     on('#tUndo', () => { S = JSON.parse(undo.pop()); val = ''; err = ''; mark = null; if (!S.cur && !S.rooms.length) S.cur = fresh(null); save(); draw(); });
     on('#tDel', () => act(() => { S.rooms = S.rooms.filter(r => r.id !== sel); S.doors = S.doors.filter(d => d.a !== sel && d.b !== sel); sel = null; if (!S.rooms.length) S.cur = fresh(null); })); on('#tClose', () => { sel = null; draw(); });
-    on('#tClear', () => { adj = true; draw(); }); on('#tNo', () => { adj = false; sending = null; draw(); }); on('#tSend', () => { const x = toSurvey(Core, S.rooms, S.t, 'Teste ' + new Date().toLocaleDateString('pt-BR').slice(0, 5), S.doors); if (!x.ok) return H.toast('Não consegui transformar este desenho em levantamento. Confira se os cômodos encostam certo.'); sending = x; draw(); });
+    on('#tClear', () => { adj = true; draw(); }); on('#tNo', () => { adj = false; sending = null; draw(); }); on('#tSend', () => { const x = toSurvey(Core, S.rooms, S.t, 'Croqui ' + new Date().toLocaleDateString('pt-BR').slice(0, 5), S.doors); if (!x.ok) return H.toast('Não consegui transformar este desenho em levantamento. Confira se os cômodos encostam certo.'); sending = x; draw(); });
     on('#tGo', () => { const p = sending.P; sending = null; hide(); H.send(p); }); on('#tYes', () => act(() => { adj = false; S = { ...blank(), t: S.t, cur: fresh(null) }; newRef(); }));
     on('#tSen', start); on('#tOff', () => { stop(); draw(); }); on('#tMark', marking); on('#tExit', leaving); live();
   }

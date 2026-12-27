@@ -35,7 +35,7 @@
   function home() {
     P = null; Teste.hide(); closeSheet(); if (newV) $('#toast').hidden = true; $('#editor').hidden = true; const h = $('#home'); h.hidden = false;
     const L = db.all().sort((a, b) => b.updated - a.updated);
-    h.innerHTML = `<div class="tabs" role="tablist"><button role="tab" aria-selected="true">Levantamentos</button><button role="tab" aria-selected="false" id="hTest">Teste</button></div>` + updCard() + `<h1>Levantamentos</h1><p class="sub">${L.length ? 'Tudo fica salvo neste aparelho.' : 'Risque a planta com o dedo, digite as medidas da trena e saia da obra sabendo que nada faltou.'}</p>` +
+    h.innerHTML = `<div class="tabs" role="tablist"><button role="tab" aria-selected="true">Levantamentos</button><button role="tab" aria-selected="false" id="hTest">Croqui In Loco</button></div>` + updCard() + `<h1>Levantamentos</h1><p class="sub">${L.length ? 'Tudo fica salvo neste aparelho.' : 'Risque a planta com o dedo, digite as medidas da trena e saia da obra sabendo que nada faltou.'}</p>` +
       (store ? '' : '<p class="note bad">Este navegador não permite salvar. Exporte um backup antes de fechar.</p>') +
       (L.length ? `<ul class="list">${L.map(p => { const a = C.analyze(p), r = C.topology(p).rooms.length;
         return `<li><button data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>${p.addr ? esc(p.addr) + ' · ' : ''}${r} ${r === 1 ? 'cômodo' : 'cômodos'} · ${summary(a, p)} · ${new Date(p.updated).toLocaleDateString('pt-BR')}</small></button></li>`; }).join('')}</ul>` : '') +
