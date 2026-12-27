@@ -24,6 +24,11 @@
       const seg = V && V.segs.filter(s => s.line === u.line && at(s.a) >= at(u.a) - 1e-9 && at(s.b) <= at(u.b) + 1e-9), len = seg && seg.length ? seg.reduce((s, e) => s + Math.hypot(e.q[0] - e.p[0], e.q[1] - e.p[1]), 0) : at(u.b) - at(u.a);
       u.len = len - (u.ext ? 0 : [u.a, u.b].reduce((s, e) => s + (stop(u, e) ? P.lines[e].t / 2 : 0), 0));
     });
+    /* Duas paredes que se atravessam: o cruzamento já está na mais alta (ou na mais comprida) e sai da outra. */
+    out.forEach((u, i) => out.slice(i + 1).forEach(o => {
+      const c = at(u.line), d = at(o.line); if (P.lines[u.line].axis === P.lines[o.line].axis || !(at(o.a) < c && at(o.b) > c && at(u.a) < d && at(u.b) > d)) return;
+      const m = u.h !== o.h ? (u.h < o.h ? u : o) : u.len <= o.len ? u : o; m.len -= P.lines[(m === u ? o : u).line].t;
+    }));
     return out.filter(u => u.len >= 0.05);
   }
   function grupos(P, { ext, int }) {
