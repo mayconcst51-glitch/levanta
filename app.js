@@ -5,11 +5,12 @@
   const ic = d => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
   const I = { back: ic('<path d="M15 5l-7 7 7 7"/>'), undo: ic('<path d="M8 5L4 9l4 4"/><path d="M4 9h10a6 6 0 010 12h-3"/>'), redo: ic('<path d="M16 5l4 4-4 4"/><path d="M20 9H10a6 6 0 000 12h3"/>'),
     x: ic('<path d="M6 6l12 12M18 6L6 18"/>'), fit: ic('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'), del: ic('<path d="M9 6h11v12H9l-6-6z"/><path d="M12 10l4 4M16 10l-4 4"/>'),
+    rect: ic('<path d="M5 6h14v12H5z"/><path d="M3 4h4v4H3zM17 16h4v4h-4z" fill="currentColor"/>'),
     draw: ic('<path d="M4 20l1-5L16 4l4 4L9 19z"/>'), pan: ic('<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>'),
     door: ic('<path d="M4 20V5M4 5a15 15 0 0115 15M2 20h20"/>'), window: ic('<path d="M3 8h18v8H3zM3 12h18"/>'), gap: ic('<path d="M3 8h5v8H3M21 8h-5v8h5"/>'), tilt: ic('<path d="M5 21L14 3M10 21L19 3M3 21h18"/>'), stair: ic('<path d="M3 20h5v-5h5v-5h5V5h3"/>'), roof: ic('<path d="M2 13L12 4l10 9M6 10v10h12V10"/>'), turn: ic('<path d="M19 12a7 7 0 11-2-5M18 3v4h-4"/>'), erase: ic('<path d="M5 14L14 5l6 6-8 8H8z"/><path d="M10 9l6 6"/>') };
   const COL = { ink: '#10231f', mute: '#5a6b66', go: '#0a7a5c', warn: '#9a4a00', bad: '#b3192b', win: '#0b5cad', roof: '#a8431b' };
 
-  let P = null, T, A, W = null, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], boxes = [], hidden = 0, stroke = null, focus = null, walk = false, draft = null;
+  let P = null, T, A, W = null, undo = [], redo = [], tool = 'draw', V = { k: 40, x: 0, y: 0 }, hits = [], boxes = [], hidden = 0, stroke = null, focus = null, walk = false, draft = null, corner = null, hover = null;
   const cv = $('#cv'), g = cv.getContext('2d');
 
   /* ---------- Armazenamento ---------- */
@@ -51,7 +52,7 @@
   }
   const plural = (n, a, b) => n + ' ' + (n === 1 ? a : b);
   function summary(a, p) { if (!p.walls.length) return 'vazio'; if (a.conflicts.length) return 'há medidas que não fecham'; const n = a.missing.length + a.opsPending.length; return n ? plural(n, 'pendência', 'pendências') : a.loose ? 'paredes soltas' : a.stairBad.length ? 'conferir escada' : a.skew.length ? 'conferir esquadro' : 'completo'; }
-  function open(p) { P = p; undo = []; redo = []; tool = p.walls.length ? 'pan' : 'draw'; $('#home').hidden = true; $('#editor').hidden = false; tools(); size(); fit(); refresh(); }
+  function open(p) { P = p; undo = []; redo = []; corner = null; tool = p.walls.length ? 'pan' : 'draw'; $('#home').hidden = true; $('#editor').hidden = false; tools(); size(); fit(); refresh(); }
 
   /* ---------- Desenho ---------- */
   const sx = x => x * V.k + V.x, sy = y => y * V.k + V.y, wx = x => (x - V.x) / V.k, wy = y => (y - V.y) / V.k;
@@ -133,9 +134,20 @@
         chip(str, q.X, q.Y, q.t, s, r.key); });
     }
     if (stroke && tool === 'roof') { const a = stroke[0], b = stroke[stroke.length - 1]; g.strokeStyle = COL.roof; g.lineWidth = 2; g.setLineDash([8, 6]); g.strokeRect(sx(a.x), sy(a.y), (b.x - a.x) * V.k, (b.y - a.y) * V.k); g.setLineDash([]); }
+    else if (tool === 'rect') drawRect();
     else if (stroke) { g.strokeStyle = COL.go; g.lineWidth = 5; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); stroke.forEach((p, i) => (i ? g.lineTo(sx(p.x), sy(p.y)) : g.moveTo(sx(p.x), sy(p.y)))); g.stroke(); }
     $('#hint').textContent = draft ? '' : hidden && tool === 'pan' && !stroke ? 'Aproxime para ver todas as cotas.' : HINT();
   }
+  /* Retângulo em andamento: o canto fixo, o quadro já encostado nas paredes vizinhas e a medida interna estimada. */
+  const snapNow = () => Math.max(0.12, Math.min(0.7, 20 / V.k));
+  function drawRect() {
+    const a = corner || (stroke && stroke[0]), b = stroke ? stroke[stroke.length - 1] : hover; if (!a) return;
+    if (b && (corner || down && down.moved)) { const q = C.rectBox(P, nominal(a), nominal(b), snapNow()), w = (q.x1 - q.x0) * V.k, h = (q.y1 - q.y0) * V.k, f = v => C.fmt(Math.max(0, v - P.tDef));
+      g.fillStyle = 'rgba(10,122,92,.10)'; g.fillRect(sx(q.x0), sy(q.y0), w, h); g.strokeStyle = COL.go; g.lineWidth = 3; g.lineJoin = 'miter'; g.strokeRect(sx(q.x0), sy(q.y0), w, h);
+      if (w > 24 && h > 24) { const m = `± ${f(q.x1 - q.x0)} × ${f(q.y1 - q.y0)}`, X = sx((q.x0 + q.x1) / 2), Y = sy((q.y0 + q.y1) / 2); g.font = '650 14px system-ui,sans-serif'; const L = g.measureText(m).width + 14; g.fillStyle = COL.go; g.beginPath(); g.roundRect(X - L / 2, Y - 13, L, 26, 5); g.fill(); g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(m, X, Y + 0.5); } }
+    const X = sx(a.x), Y = sy(a.y); g.strokeStyle = '#e0701a'; g.lineWidth = 2; g.beginPath(); g.moveTo(X - 14, Y); g.lineTo(X + 14, Y); g.moveTo(X, Y - 14); g.lineTo(X, Y + 14); g.stroke(); g.strokeRect(X - 5, Y - 5, 10, 10);
+  }
+  function finishRect(a, b) { const r = C.addRect(P, nominal(a), nominal(b), snapNow()); if (!r.ok) return toast(r.msg || 'Não foi possível criar esse retângulo.'); corner = hover = null; const f = !P.walls.length; commit(r.P); if (f) { fit(); draw(); } }
   function arrowHead(a, b) { const t = Math.atan2(b[1] - a[1], b[0] - a[0]); g.beginPath(); for (const q of [2.6, -2.6]) { g.moveTo(...b); g.lineTo(b[0] + 9 * Math.cos(t + q), b[1] + 9 * Math.sin(t + q)); } g.stroke(); }
   const tag = (s, x, y, col) => { g.font = '650 12px system-ui,sans-serif'; boxes.push(C.boxAt(x, y, g.measureText(s).width + 2, 13)); g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText(s, x, y); g.fillStyle = col; g.fillText(s, x, y); };
   function drawStair(s, i, on) {
@@ -158,7 +170,7 @@
   }
   const opMid = o => { if (W) { const r = W.op(o); return [(r.p[0] + r.q[0]) / 2, (r.p[1] + r.q[1]) / 2]; } const l = P.lines[P.walls.find(e => e.id === o.wall).line], [lo, hi] = C.opSpan(P, o), m = (lo + hi) / 2; return l.axis === 'x' ? [l.pos, m] : [m, l.pos]; };
   const pct = i => C.fmt(i * 100, 1).replace(',0', '');
-  const HINT = () => (!P.walls.length ? 'Risque o contorno da casa com o dedo, em traços retos.' : { draw: 'Risque as paredes. Dois dedos movem e ampliam.', pan: '', door: 'Toque na parede onde fica a porta.', window: 'Toque na parede onde fica a janela.', gap: 'Toque na parede onde fica o vão.', tilt: 'Toque na parede que é inclinada na obra.', stair: 'Toque dentro do cômodo, perto de onde a escada fica.', roof: (P.roofs || []).length ? 'Toque no telhado para editar ou arraste para lançar outro.' : 'Arraste sobre a planta para lançar um telhado.', erase: 'Toque no trecho que quer apagar.' }[tool]);
+  const HINT = () => (tool === 'rect' ? (corner ? 'Agora toque no canto oposto.' : 'Toque em um canto e depois no oposto, ou arraste.') : !P.walls.length ? 'Risque o contorno da casa com o dedo ou use o Retângulo.' : { draw: 'Risque as paredes. Dois dedos movem e ampliam.', pan: '', door: 'Toque na parede onde fica a porta.', window: 'Toque na parede onde fica a janela.', gap: 'Toque na parede onde fica o vão.', tilt: 'Toque na parede que é inclinada na obra.', stair: 'Toque dentro do cômodo, perto de onde a escada fica.', roof: (P.roofs || []).length ? 'Toque no telhado para editar ou arraste para lançar outro.' : 'Arraste sobre a planta para lançar um telhado.', erase: 'Toque no trecho que quer apagar.' }[tool]);
 
   function paintStatus() {
     if (tool === 'roof' && (P.roofs || []).length) { const L = P.roofs.map(r => C.roofGeom(P, r)), x = C.roofsCross(P), s = $('#status'); s.className = 'status' + (x ? ' warn' : '');
@@ -181,9 +193,9 @@
   const ask = m => (m.diag ? diagSheet(m.r, m.slot, true) : measureSheet(m));
   function next() { walk = true; if (A.missing.length) return ask(A.missing[0]); if (A.opsPending.length) return opSheet(A.opsPending[0].id); walk = false; closeSheet(); fit(); draw(); if (A.done) toast(toSquare() ? 'Medidas completas. Agora confira pelas diagonais.' : 'Medidas completas.'); }
 
-  function tools() { const D = [['draw', 'Riscar'], ['pan', 'Mover'], ['door', 'Porta'], ['window', 'Janela'], ['gap', 'Vão'], ['stair', 'Escada'], ['roof', 'Telhado'], ['tilt', 'Inclinada'], ['erase', 'Apagar']];
+  function tools() { const D = [['draw', 'Riscar'], ['rect', 'Retângulo'], ['pan', 'Mover'], ['door', 'Porta'], ['window', 'Janela'], ['gap', 'Vão'], ['stair', 'Escada'], ['roof', 'Telhado'], ['tilt', 'Inclinada'], ['erase', 'Apagar']];
     $('#tools').innerHTML = D.map(([k, n]) => `<button data-t="${k}" aria-pressed="${tool === k}">${I[k]}${n}</button>`).join('');
-    document.querySelectorAll('#tools button').forEach(b => (b.onclick = () => { tool = b.dataset.t; tools(); paintStatus(); draw(); if (tool === 'roof') { if (!T.rooms.length) toast('Feche pelo menos um cômodo antes de lançar o telhado.'); else if (!(P.roofs || []).length) roofSheet(C.draftRoof(P)); } })); }
+    document.querySelectorAll('#tools button').forEach(b => (b.onclick = () => { tool = b.dataset.t; corner = hover = null; tools(); paintStatus(); draw(); if (tool === 'roof') { if (!T.rooms.length) toast('Feche pelo menos um cômodo antes de lançar o telhado.'); else if (!(P.roofs || []).length) roofSheet(C.draftRoof(P)); } })); }
 
   /* ---------- Toque ---------- */
   const ptr = new Map(); let pinch = null, down = null;
@@ -191,13 +203,13 @@
   const pinchState = () => { const [a, b] = [...ptr.values()]; return { d: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
   const zoom = (f, x, y) => { const k = Math.max(4, Math.min(400, V.k * f)); f = k / V.k; V = { k, x: x - (x - V.x) * f, y: y - (y - V.y) * f }; };
   cv.addEventListener('pointerdown', e => { try { cv.setPointerCapture(e.pointerId); } catch (x) { /* sintético */ } const p = at(e); ptr.set(e.pointerId, p);
-    if (ptr.size === 2) { stroke = null; down = null; pinch = pinchState(); } else if (ptr.size === 1) { down = { p, moved: false, v: { ...V } }; if (tool === 'draw' || tool === 'roof') stroke = [{ x: wx(p.x), y: wy(p.y) }]; } });
-  cv.addEventListener('pointermove', e => { if (!ptr.has(e.pointerId)) return; const p = at(e); ptr.set(e.pointerId, p);
+    if (ptr.size === 2) { stroke = null; down = null; pinch = pinchState(); } else if (ptr.size === 1) { down = { p, moved: false, v: { ...V } }; if (['draw', 'rect', 'roof'].includes(tool)) stroke = [{ x: wx(p.x), y: wy(p.y) }]; } });
+  cv.addEventListener('pointermove', e => { if (!ptr.has(e.pointerId)) { if (corner && e.pointerType === 'mouse') { const q = at(e); hover = { x: wx(q.x), y: wy(q.y) }; draw(); } return; } const p = at(e); ptr.set(e.pointerId, p);
     if (pinch && ptr.size === 2) { const n = pinchState(); zoom(n.d / pinch.d, pinch.x, pinch.y); V.x += n.x - pinch.x; V.y += n.y - pinch.y; pinch = n; return draw(); }
     if (!down) return; if (Math.hypot(p.x - down.p.x, p.y - down.p.y) > 9) down.moved = true;
     if (stroke) stroke.push({ x: wx(p.x), y: wy(p.y) }); else if (down.moved) { V.x = down.v.x + p.x - down.p.x; V.y = down.v.y + p.y - down.p.y; } draw(); });
   const up = e => { if (!ptr.delete(e.pointerId)) return; if (ptr.size < 2) pinch = null; const d = down, s = stroke; down = null; stroke = null;
-    if (!d || e.type === 'pointercancel') return draw(); if (!d.moved) tap(d.p); else if (s && tool === 'roof') dragRoof(s); else if (s) finish(s); draw(); };
+    if (!d || e.type === 'pointercancel') return draw(); if (!d.moved) tap(d.p); else if (s && tool === 'roof') dragRoof(s); else if (s && tool === 'rect') finishRect(corner || s[0], s[s.length - 1]); else if (s) finish(s); draw(); };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
   cv.addEventListener('wheel', e => { e.preventDefault(); const p = at(e); zoom(Math.exp(-e.deltaY / 500), p.x, p.y); draw(); }, { passive: false });
   const nominal = p => { if (!W) return p; const q = W.toNominal([p.x, p.y]); return { x: q[0], y: q[1] }; };
@@ -209,6 +221,7 @@
     const a = P.lines[w.a].pos, b = P.lines[w.b].pos; if (c < a - 0.1 || c > b + 0.1) continue; if (d < Math.max(l.t / 2, 18 / V.k) && (!best || d < best.d)) best = { w, d, c, side: (v ? x : y) >= l.pos ? 1 : -1 }; } return best; }
   function tap(p) {
     const f = t => hits.slice().reverse().find(h => h.t === t && Math.abs(p.x - h.x) <= h.w / 2 && Math.abs(p.y - h.y) <= h.h / 2), wn = wallNear(p); walk = false;
+    if (tool === 'rect') { const q = { x: wx(p.x), y: wy(p.y) }; if (corner) finishRect(corner, q); else { corner = q; hover = null; } return; }
     if (tool === 'roof') { const o = f('roof'); return o && roofSheet(P.roofs.find(r => r.id === o.id)); }
     if (tool === 'stair') { const o = f('stair'); if (o) return stairSheet(P.stairs.find(s => s.id === o.id)); return stairPick(wx(p.x), wy(p.y)); }
     if (['door', 'window', 'gap'].includes(tool)) { const o = f('op'); if (o) return opSheet(o.id); if (!wn) return; const r = C.addOpening(P, wn.w.id, tool, wn.c, wn.side); if (!r.ok) return toast(r.msg); commit(r.P); return opSheet(r.id, true); }
@@ -476,7 +489,7 @@
     $('#vF').onclick = () => send('obra-' + slug() + '.txt', JSON.stringify(Obra.arquivo(P, op)), 'text/plain');
   }
 
-  for (const [b, i, f] of [['#bBack', I.back, home], ['#bUndo', I.undo, () => step(undo, redo)], ['#bRedo', I.redo, () => step(redo, undo)], ['#bFit', I.fit, () => { fit(); draw(); }]]) { $(b).innerHTML = i; $(b).onclick = f; }
+  for (const [b, i, f] of [['#bBack', I.back, home], ['#bUndo', I.undo, () => { if (corner) { corner = hover = null; draw(); } else step(undo, redo); }], ['#bRedo', I.redo, () => step(redo, undo)], ['#bFit', I.fit, () => { fit(); draw(); }]]) { $(b).innerHTML = i; $(b).onclick = f; }
   $('#bTitle').onclick = projectSheet; $('#bExport').onclick = exportSheet;
   addEventListener('resize', () => { if (P) { size(); draw(); } });
   Teste.init({ toast, home, send: p => { $('#home').hidden = true; C.syncLabels(p); db.put(p); open(p); } });

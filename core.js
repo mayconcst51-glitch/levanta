@@ -10,7 +10,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
   /* Número da versão: tem de ser o mesmo do sw.js (o teste confere). */
-  const VERSION = 15;
+  const VERSION = 16;
   const other = a => (a === 'x' ? 'y' : 'x');
   const clone = o => JSON.parse(JSON.stringify(o));
   const EPS = 1e-6;
@@ -420,6 +420,22 @@
     });
     tidy(P, abs);
     return { ok: true, P };
+  }
+
+  /* Retângulo por dois cantos opostos, no eixo das paredes. Cada lado gruda na parede vizinha que estiver a até `snap`, para os cômodos dividirem a mesma parede. */
+  function rectBox(P, p, q, snap) {
+    const o = { x: [Math.min(p.x, q.x), Math.max(p.x, q.x)], y: [Math.min(p.y, q.y), Math.max(p.y, q.y)] }, B = { x: o.x.slice(), y: o.y.slice() };
+    for (const [ax, ot] of [['x', 'y'], ['y', 'x']]) { const used = [];
+      for (const i of [0, 1]) { const lo = o[ot][0] - snap, hi = o[ot][1] + snap;
+        const id = Object.keys(P.lines).filter(l => P.lines[l].axis === ax && !used.includes(l) && Math.abs(pos(P, l) - o[ax][i]) <= snap && P.walls.some(w => w.line === l && pos(P, w.a) <= hi && pos(P, w.b) >= lo))
+          .sort((a, b) => Math.abs(pos(P, a) - o[ax][i]) - Math.abs(pos(P, b) - o[ax][i]))[0];
+        if (id) { used.push(id); B[ax][i] = pos(P, id); } } }
+    return { x0: B.x[0], y0: B.y[0], x1: B.x[1], y1: B.y[1] };
+  }
+  function addRect(P, p, q, snap) {
+    const b = rectBox(P, p, q, snap), min = Math.max(1.3 * snap, P.tDef + 0.3);
+    if (!(b.x1 - b.x0 >= min && b.y1 - b.y0 >= min)) return { ok: false, msg: 'Retângulo estreito demais. Escolha um canto mais longe ou aproxime o desenho.' };
+    return addStroke(P, [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1], [b.x0, b.y0]].map(c => ({ x: c[0], y: c[1] })), snap);
   }
 
   /* Une trechos colineares, descarta linhas soltas e medidas que perderam a referência. */
@@ -1099,6 +1115,6 @@
     return !s.includes('.') && v >= 20 ? v / 100 : v;
   }
 
-  return { newProject, clone, topology, analyze, setMeasure, removeMeasure, setThickness, addStroke, eraseSegment, addOpening, opSpan, opRefs, opFits, opNames,
+  return { newProject, clone, topology, analyze, setMeasure, removeMeasure, setThickness, addStroke, rectBox, addRect, eraseSegment, addOpening, opSpan, opRefs, opFits, opNames,
     roomLabels, centroid, setLabel, syncLabels, solids, doorGeom, runLength, setDiagonal, removeDiagonal, VERSION, boxAt, hitBox, inRegion, toggleTilt, tiltState, view, geo, STAIR, draftStair, stairPlace, stairRefs, stairFits, stairInfo, stairK, saveStair, removeStair, SIDES, draftRoof, roofPreset, roofGeom, roof3D, roofsCross, saveRoof, removeRoof, toDXF, dxfBytes, zipOne, parseMeters, fmt, solve };
 });
